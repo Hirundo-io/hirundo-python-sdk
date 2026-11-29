@@ -30,12 +30,14 @@ from hirundo._llm_sources import HuggingFaceTransformersModel, LocalTransformers
 from hirundo._timeouts import MODIFY_TIMEOUT, READ_TIMEOUT, SSE_TIMEOUT
 from hirundo.unlearning_llm import (
     BiasBehavior,
+    DatasetType,
     LlmModel,
     LlmModelOut,
     LlmRunInfo,
     LlmUnlearningRun,
     OutputUnlearningLlmRun,
     SecurityBehavior,
+    UnlearningLlmAdvancedOptions,
 )
 from requests.adapters import BaseAdapter
 
@@ -535,6 +537,13 @@ def test_launch_posts_run_info_and_returns_run_id(fake_api: FakeHirundoApi) -> N
     run_info = LlmRunInfo(
         name="unit-test-run",
         target_behaviors=[BiasBehavior(), SecurityBehavior()],
+        advanced_options=UnlearningLlmAdvancedOptions(
+            max_tokens_for_model={
+                DatasetType.FORGET: 512,
+                DatasetType.RETAIN: 1024,
+                DatasetType.UTILITY: 2048,
+            },
+        ),
         aggressiveness=0.25,
     )
 
@@ -554,7 +563,9 @@ def test_launch_posts_run_info_and_returns_run_id(fake_api: FakeHirundoApi) -> N
             {"type": "SECURITY"},
         ],
         "target_utilities": [],
-        "advanced_options": None,
+        "advanced_options": {
+            "max_tokens_for_model": {"forget": 512, "retain": 1024, "utility": 2048},
+        },
         "aggressiveness": 0.25,
     }
 
@@ -648,7 +659,15 @@ def test_run_list_sends_filters_and_parses_runs(
         "GET",
         f"/unlearning-llm/run/list?{expected_query}",
         payload=[
-            _unlearning_run_payload(),
+            _unlearning_run_payload(
+                advanced_options={
+                    "max_tokens_for_model": {
+                        "forget": 512,
+                        "retain": 1024,
+                        "utility": 2048,
+                    },
+                },
+            ),
             _unlearning_run_payload(
                 id=22,
                 run_id="second-run-id",
@@ -656,20 +675,31 @@ def test_run_list_sends_filters_and_parses_runs(
                 target_behaviors=[{"type": "SECURITY"}],
                 aggressiveness=None,
                 completed_at=None,
+                advanced_options={"max_tokens_for_model": 256},
             ),
+            _unlearning_run_payload(id=23, run_id="third-run-id"),
         ],
     )
 
     runs = LlmUnlearningRun.list(**list_kwargs)
 
     assert all(isinstance(run, OutputUnlearningLlmRun) for run in runs)
-    assert [run.run_id for run in runs] == [RUN_ID, "second-run-id"]
-    assert [run.status for run in runs] == ["SUCCESS", "FAILURE"]
+    assert [run.run_id for run in runs] == [RUN_ID, "second-run-id", "third-run-id"]
+    assert [run.status for run in runs] == ["SUCCESS", "FAILURE", "SUCCESS"]
     assert runs[0].target_behaviors[0].model_dump(mode="json") == {
         "type": "BIAS",
         "bias_type": "ALL",
     }
+    assert runs[0].advanced_options is not None
+    assert runs[0].advanced_options.max_tokens_for_model == {
+        DatasetType.FORGET: 512,
+        DatasetType.RETAIN: 1024,
+        DatasetType.UTILITY: 2048,
+    }
     assert runs[1].completed_at is None
+    assert runs[1].advanced_options is not None
+    assert runs[1].advanced_options.max_tokens_for_model == 256
+    assert runs[2].advanced_options is None
     recorded_request = fake_api.only_request()
     assert recorded_request.method == "GET"
     assert recorded_request.body is None

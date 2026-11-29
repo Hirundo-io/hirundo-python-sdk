@@ -21,6 +21,24 @@ when loading an unlearning adapter:
 Transformers loads the tokenizer, configuration, and base model from this path.
 The SDK still loads the PEFT adapter from the downloaded run archive.
 
+Per-role token limits
+---------------------
+
+Pass a single integer to set the same limit for all datasets, or set each role
+separately:
+
+.. code-block:: python
+
+   from hirundo.unlearning_llm import DatasetType, UnlearningLlmAdvancedOptions
+
+   options = UnlearningLlmAdvancedOptions(
+       max_tokens_for_model={
+           DatasetType.FORGET: 512,
+           DatasetType.RETAIN: 1024,
+           DatasetType.UTILITY: 2048,
+       },
+   )
+
 .. automodule:: hirundo.unlearning_llm
    :members:
    :undoc-members:
