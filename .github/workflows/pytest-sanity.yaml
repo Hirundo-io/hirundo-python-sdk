@@ -122,3 +122,5 @@ jobs:
         run: .venv/bin/pytest tests/unlearning-llm/llm_unlearning_http_test.py
       - name: Run mocked run-checking tests
         run: .venv/bin/pytest tests/run_checking_test.py
+      - name: Run result archive tests
+        run: .venv/bin/pytest tests/test_unzip.py

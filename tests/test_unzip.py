@@ -306,13 +306,24 @@ def test_behavior_eval_zip_reports_invalid_response_layout(
         )
 
 
-def test_duplicate_summary_member_is_one_response_directory(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("summary_name", "conflicting_content"),
+    [
+        ("summary_brief.csv", "benchmark,score\nbbq,0.2\n"),
+        ("summary_full.csv", "benchmark,detail\nbbq,different example\n"),
+    ],
+)
+def test_behavior_eval_zip_rejects_duplicate_selected_summary(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    summary_name: str,
+    conflicting_content: str,
 ) -> None:
+    summary_path = f"responses/run-name/{summary_name}"
     with pytest.warns(UserWarning, match="Duplicate name"):
         zip_bytes = _build_llm_behavior_eval_results_zip(
             "run-name",
-            extra_members={"responses/run-name/summary_brief.csv": SUMMARY_BRIEF_CSV},
+            extra_members={summary_path: conflicting_content},
         )
     monkeypatch.setattr(
         "hirundo.unzip.requests.get",
@@ -320,12 +331,10 @@ def test_duplicate_summary_member_is_one_response_directory(
     )
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
 
-    results = download_and_extract_llm_behavior_eval_zip(
-        "test-run-id", "https://example.com/results.zip"
-    )
-
-    with zipfile.ZipFile(results.cached_zip_path) as archive:
-        assert archive.namelist().count("responses/run-name/summary_brief.csv") == 2
+    with pytest.raises(ValueError, match=rf"Duplicate {summary_path}.*test-run-id"):
+        download_and_extract_llm_behavior_eval_zip(
+            "test-run-id", "https://example.com/results.zip"
+        )
 
 
 @pytest.mark.skipif(not has_polars, reason="Requires polars")

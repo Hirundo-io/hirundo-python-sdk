@@ -1,5 +1,6 @@
 import typing
 import zipfile
+from collections import Counter
 from collections.abc import Mapping
 from hashlib import sha256
 from pathlib import Path
@@ -285,10 +286,10 @@ def download_and_extract_llm_behavior_eval_zip(
     )
 
     with zipfile.ZipFile(zip_file_path, "r") as zip_file:
-        filenames = set(zip_file.namelist())
+        member_counts = Counter(zip_file.namelist())
 
     response_folders: set[str] = set()
-    for filename in filenames:
+    for filename in member_counts:
         parts = filename.split("/", maxsplit=3)
         if (
             len(parts) == 3
@@ -317,9 +318,14 @@ def download_and_extract_llm_behavior_eval_zip(
     summary_brief_name = f"responses/{model_folder}/summary_brief.csv"
     summary_full_name = f"responses/{model_folder}/summary_full.csv"
     for required_name in (summary_brief_name, summary_full_name):
-        if required_name not in filenames:
+        count = member_counts[required_name]
+        if count == 0:
             raise ValueError(
                 f"Missing {required_name} in LLM behavior eval zip for run {run_id}"
+            )
+        if count > 1:
+            raise ValueError(
+                f"Duplicate {required_name} in LLM behavior eval zip for run {run_id}"
             )
 
     return LlmBehaviorEvalResults[DataFrameType](
