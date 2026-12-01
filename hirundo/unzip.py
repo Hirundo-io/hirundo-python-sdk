@@ -266,8 +266,8 @@ def download_and_extract_llm_behavior_eval_zip(
     Args:
         run_id: The ID of the LLM behavior eval run.
         zip_url: The URL of the zip file to download.
-        model_name (optional): The full model name to resolve the folder within the zip.
-        response_model_folder (optional): The response directory name in the zip.
+        model_name (optional): The full model name, whose last component is a fallback folder name.
+        response_model_folder (optional): The preferred fallback folder name.
 
     Returns:
         The LLM behavior eval results object.
@@ -284,31 +284,49 @@ def download_and_extract_llm_behavior_eval_zip(
         zip_file_path,
     )
 
-    summary_brief_df = None
-    summary_full_df = None
-    model_folder = response_model_folder
+    with zipfile.ZipFile(zip_file_path, "r") as zip_file:
+        filenames = set(zip_file.namelist())
+
+    response_folders: set[str] = set()
+    for filename in filenames:
+        parts = filename.split("/", maxsplit=3)
+        if (
+            len(parts) == 3
+            and parts[0] == "responses"
+            and parts[1]
+            and parts[2] == "summary_brief.csv"
+        ):
+            response_folders.add(parts[1])
+
+    if len(response_folders) > 1:
+        raise ValueError(
+            f"Multiple response directories contain summary_brief.csv in LLM "
+            f"behavior eval zip for run {run_id}: {sorted(response_folders)}"
+        )
+
+    model_folder = next(iter(response_folders), response_model_folder)
     if model_folder is None and model_name:
         normalized_model_name = model_name.rstrip("/\\").replace("\\", "/")
         model_folder = normalized_model_name.rsplit("/", maxsplit=1)[-1] or None
-    if model_folder:
-        summary_brief_name = f"responses/{model_folder}/summary_brief.csv"
-        summary_full_name = f"responses/{model_folder}/summary_full.csv"
+    if not model_folder:
+        raise ValueError(
+            f"No response directory contains summary_brief.csv in LLM behavior "
+            f"eval zip for run {run_id}"
+        )
 
-        with zipfile.ZipFile(zip_file_path, "r") as zip_file:
-            filenames = zip_file.namelist()
-        for required_name in (summary_brief_name, summary_full_name):
-            if required_name not in filenames:
-                raise ValueError(
-                    f"Missing {required_name} in LLM behavior eval zip for run {run_id}"
-                )
-        summary_brief_df = load_from_zip(zip_file_path, summary_brief_name)
-        summary_full_df = load_from_zip(zip_file_path, summary_full_name)
+    summary_brief_name = f"responses/{model_folder}/summary_brief.csv"
+    summary_full_name = f"responses/{model_folder}/summary_full.csv"
+    for required_name in (summary_brief_name, summary_full_name):
+        if required_name not in filenames:
+            raise ValueError(
+                f"Missing {required_name} in LLM behavior eval zip for run {run_id}"
+            )
 
     return LlmBehaviorEvalResults[DataFrameType](
         cached_zip_path=zip_file_path,
         model_name=model_name,
-        summary_brief=summary_brief_df,
-        summary_full=summary_full_df,
+        summary_brief=load_from_zip(zip_file_path, summary_brief_name),
+        summary_full=load_from_zip(zip_file_path, summary_full_name),
     )
 
 
