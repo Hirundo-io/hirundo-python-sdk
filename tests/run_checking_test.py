@@ -1,6 +1,7 @@
 import json
 import logging
 from collections import deque
+from collections.abc import AsyncIterator, Iterator
 from functools import partial
 
 import hirundo._env as sdk_env
@@ -10,6 +11,7 @@ import hirundo.llm_behavior_eval as behavior_eval
 import hirundo.unlearning_llm as unlearning
 import httpx
 import pytest
+import stamina
 from hirundo import (
     ExternalEval,
     HirundoError,
@@ -38,9 +40,24 @@ TERMINAL_EVENT = (
 )
 
 
+class InterruptedStream(httpx.SyncByteStream, httpx.AsyncByteStream):
+    def __init__(self, body: str = "") -> None:
+        self._body = body
+
+    def __iter__(self) -> Iterator[bytes]:
+        if self._body:
+            yield self._body.encode()
+        raise httpx.ReadError("connection interrupted")
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        if self._body:
+            yield self._body.encode()
+        raise httpx.ReadError("connection interrupted")
+
+
 @pytest.fixture
-def stream_bodies(monkeypatch: pytest.MonkeyPatch) -> deque[str]:
-    bodies: deque[str] = deque()
+def stream_bodies(monkeypatch: pytest.MonkeyPatch) -> deque[str | InterruptedStream]:
+    bodies: deque[str | InterruptedStream] = deque()
     sdk_host = "https://api.hirundo.test"
     for sdk_module in (dataset_qa, behavior_eval, unlearning):
         monkeypatch.setattr(sdk_module, "API_HOST", sdk_host)
@@ -52,11 +69,11 @@ def stream_bodies(monkeypatch: pytest.MonkeyPatch) -> deque[str]:
         assert request.url.host == "api.hirundo.test"
         assert request.url.path.endswith(f"/run/{RUN_ID}")
         assert request.headers["Accept"] == "text/event-stream"
-        return httpx.Response(
-            200,
-            headers={"Content-Type": "text/event-stream"},
-            text=bodies.popleft(),
-        )
+        body = bodies.popleft()
+        headers = {"Content-Type": "text/event-stream"}
+        if isinstance(body, InterruptedStream):
+            return httpx.Response(200, headers=headers, stream=body)
+        return httpx.Response(200, headers=headers, text=body)
 
     transport = httpx.MockTransport(respond)
     monkeypatch.setattr(httpx, "Client", partial(httpx.Client, transport=transport))
@@ -86,6 +103,16 @@ def stream_bodies(monkeypatch: pytest.MonkeyPatch) -> deque[str]:
             [1, 2, 1, 2],
             id="ping-reconnects-and-resets-empty-count",
         ),
+        pytest.param(
+            ("", "", InterruptedStream(PING), "", "", ""),
+            [1, 2, 1, 2],
+            id="interrupted-ping-resets-count-before-clean-empty-responses",
+        ),
+        pytest.param(
+            ("", InterruptedStream(), "", ""),
+            [1, 2],
+            id="read-error-without-events-does-not-count-as-an-empty-close",
+        ),
         pytest.param((TERMINAL_EVENT,), [], id="terminal-status"),
     ],
 )
@@ -93,9 +120,9 @@ async def test_check_run_stream_reconnects(
     run_client: type[QADataset | LlmUnlearningRun | LlmBehaviorEval | ExternalEval],
     error_cls: type[HirundoError],
     asynchronous: bool,
-    streams: tuple[str, ...],
+    streams: tuple[str | InterruptedStream, ...],
     warning_counts: list[int],
-    stream_bodies: deque[str],
+    stream_bodies: deque[str | InterruptedStream],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def check_run() -> None:
@@ -111,20 +138,22 @@ async def test_check_run_stream_reconnects(
             )
 
     stream_bodies.extend(streams)
-    if streams[-1] == TERMINAL_EVENT:
-        await check_run()
-    else:
-        with pytest.raises(
-            error_cls,
-            match=rf"run {RUN_ID} without sending a status on 3 consecutive connections",
-        ):
+    with stamina.set_testing(True, attempts=2):
+        if streams[-1] == TERMINAL_EVENT:
             await check_run()
+        else:
+            with pytest.raises(
+                error_cls,
+                match=rf"run {RUN_ID} without sending a status on 3 consecutive connections",
+            ):
+                await check_run()
 
     assert not stream_bodies
     warnings = [
         record.getMessage()
         for record in caplog.records
         if record.levelno == logging.WARNING
+        and record.getMessage().startswith("The server closed the event stream")
     ]
     assert warnings == [
         f"The server closed the event stream for run {RUN_ID} without sending a "
