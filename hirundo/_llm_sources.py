@@ -1,10 +1,11 @@
-from enum import Enum
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from hirundo._enums import StringEnum
 
-class ModelSourceType(str, Enum):
+
+class ModelSourceType(StringEnum):
     HUGGINGFACE_TRANSFORMERS = "huggingface_transformers"
     LOCAL_TRANSFORMERS = "local_transformers"
 

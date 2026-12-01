@@ -1,7 +1,6 @@
 import datetime
 import typing
 from collections.abc import AsyncGenerator, Generator
-from enum import Enum
 from typing import overload
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -10,6 +9,7 @@ from tqdm.contrib.logging import logging_redirect_tqdm
 
 from hirundo._column_options import validate_column_options
 from hirundo._constraints import validate_labeling_info, validate_url
+from hirundo._enums import StringEnum
 from hirundo._env import API_HOST
 from hirundo._headers import get_headers
 from hirundo._hirundo_error import HirundoError
@@ -98,7 +98,7 @@ class ObjectDetectionRunArgs(ClassificationRunArgs):
 RunArgs = ClassificationRunArgs | ObjectDetectionRunArgs
 
 
-class AugmentationName(str, Enum):
+class AugmentationName(StringEnum):
     RANDOM_HORIZONTAL_FLIP = "RandomHorizontalFlip"
     RANDOM_VERTICAL_FLIP = "RandomVerticalFlip"
     RANDOM_ROTATION = "RandomRotation"
@@ -110,7 +110,7 @@ class AugmentationName(str, Enum):
     MASK_FEATURES = "MaskFeatures"
 
 
-class ModalityType(str, Enum):
+class ModalityType(StringEnum):
     RADAR = "RADAR"
     VISION = "VISION"
     SPEECH = "SPEECH"

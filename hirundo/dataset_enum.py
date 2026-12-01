@@ -1,7 +1,7 @@
-from enum import Enum
+from hirundo._enums import StringEnum
 
 
-class LabelingType(str, Enum):
+class LabelingType(StringEnum):
     """
     Enum indicate what type of labeling is used for the given dataset.
     Supported types are:
@@ -15,7 +15,7 @@ class LabelingType(str, Enum):
     PANOPTIC_SEGMENTATION = "PanopticSegmentation"
 
 
-class DatasetMetadataType(str, Enum):
+class DatasetMetadataType(StringEnum):
     """
     Enum indicate what type of metadata is provided for the given dataset.
     Supported types are:
@@ -28,7 +28,7 @@ class DatasetMetadataType(str, Enum):
     HuggingFaceAudio = "HuggingFaceAudio"
 
 
-class StorageTypes(str, Enum):
+class StorageTypes(StringEnum):
     """
     Enum for the different types of storage configs.
     Supported types are:

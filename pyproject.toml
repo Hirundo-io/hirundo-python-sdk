@@ -16,9 +16,13 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
 ]
 keywords = ["dataset", "machine learning", "data science", "data engineering"]
-requires-python = ">= 3.10"
+requires-python = ">=3.11.5"
 dependencies = [
     "pyyaml>=6.0.1",
     "types-PyYAML>=6.0.12",
@@ -62,6 +66,8 @@ transformers = [
     #  ⬆️ Required to fix vulnerability GHSA-rrmf-rvhw-rf47
     "peft>=0.18.1",
     "accelerate>=1.15.0",
+    "filelock>=4.2.1",
+    #  ⬆️ PyTorch and Hugging Face Hub require filelock. Fixes CVE-2026-112940 and related advisories.
 ]
 
 [dependency-groups]
@@ -90,9 +96,6 @@ dev = [
     #  ⬆️ Required to fix vulnerability PYSEC-2026-3552
     "jinja2>=3.1.6",
     #  ⬆️ Required to fix vulnerabilities GHSA-cpwx-vrp4-4pq7 , GHSA-gmj6-6f8f-6699 & GHSA-q2x7-8rv6-6q7h
-    "filelock>=3.20.3; python_version < '3.11'",
-    "filelock>=4.2.1; python_version >= '3.11'",
-    #  ⬆️ CVE-2026-112940 and related advisories need a Python 3.10 backport.
     "marshmallow>=4.1.2",
     #  ⬆️ Required to fix vulnerability CVE-2025-68480
     "pip-audit",
@@ -114,9 +117,8 @@ docs = [
     "sphinx-click>=5.0.1",
     "autodoc_pydantic>=2.2.0",
     "furo",
-    "soupsieve>=2.10; python_full_version < '3.11.5'",
-    "soupsieve>=4.0; python_full_version >= '3.11.5'",
-    #  ⬆️ CVE-2026-126190 needs a backport for older interpreters.
+    "soupsieve>=4.0",
+    #  ⬆️ Required to fix CVE-2026-126190.
     "sphinx-multiversion",
     "esbonio",
     "starlette>=1.3.1",
@@ -137,6 +139,7 @@ version_pattern = "MAJOR.MINOR.PATCH[.PYTAGNUM]"
 "docs/conf.py" = ['^release = "{version}"$']
 
 [tool.ruff]
+target-version = "py311"
 src = ["hirundo"]
 include = [
     "pyproject.toml",

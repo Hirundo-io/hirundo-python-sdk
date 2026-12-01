@@ -9,7 +9,7 @@ For SDK usage, see:
 - Documentation site: [https://docs.hirundo.io/](https://docs.hirundo.io/)
 - Example notebooks: [notebooks/](notebooks/)
 
-Note: We currently support CPython 3.10, 3.11, 3.12, and 3.13. PyPy support may be introduced in the future.
+The minimum supported version is CPython 3.11.5. CI tests through CPython 3.14.
 
 ## Development workflow
 
@@ -22,7 +22,7 @@ ruff format
 
 ### Install dev dependencies
 
-Note: You need to [install](https://docs.astral.sh/uv/getting-started/installation/) and use [`uv`](https://docs.astral.sh/uv/) as a faster drop-in replacement for `pip` for our project.
+[Install uv 0.13.4 or newer](https://docs.astral.sh/uv/getting-started/installation/) to manage the development environment.
 
 Then you can install the dependencies with:
 

@@ -1,10 +1,10 @@
 import typing
 from abc import ABC
-from enum import Enum
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from hirundo._column_options import validate_column_options
+from hirundo._enums import StringEnum
 from hirundo._urls import HirundoUrl
 from hirundo.dataset_enum import DatasetMetadataType
 
@@ -30,7 +30,7 @@ class HirundoCSV(Metadata, frozen=True):
     """
 
 
-class MultimodalModalityType(str, Enum):
+class MultimodalModalityType(StringEnum):
     VISION = "VISION"
     RADAR = "RADAR"
     TABULAR = "TABULAR"

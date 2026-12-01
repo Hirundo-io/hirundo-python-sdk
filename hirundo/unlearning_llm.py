@@ -1,7 +1,6 @@
 import datetime
 import typing
 from collections.abc import AsyncGenerator, Generator
-from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, overload
 
@@ -9,6 +8,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
+from hirundo._enums import StringEnum
 from hirundo._env import API_HOST
 from hirundo._headers import get_headers
 from hirundo._http import raise_for_status_with_reason, requests
@@ -235,7 +235,7 @@ class LlmModelOut(BaseModel):
         )
 
 
-class DatasetType(str, Enum):
+class DatasetType(StringEnum):
     NORMAL = "normal"
     BIAS = "bias"
     UNBIAS = "unbias"
@@ -268,7 +268,7 @@ class BiasBehavior(BaseModel):
     type: Literal["BIAS"] = "BIAS"
 
 
-class HallucinationType(str, Enum):
+class HallucinationType(StringEnum):
     GENERAL = "GENERAL"
     MEDICAL = "MEDICAL"
     LEGAL = "LEGAL"
