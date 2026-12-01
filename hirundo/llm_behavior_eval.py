@@ -430,7 +430,7 @@ class LlmBehaviorEval:
 
     @staticmethod
     def _resolve_response_model_folder(run_info: EvalRunRecord) -> str | None:
-        """Return the response directory used by the evaluation result archive."""
+        """Return the legacy response directory fallback for run evaluations."""
         if run_info.source_run_id:
             return "merged_model"
         return None

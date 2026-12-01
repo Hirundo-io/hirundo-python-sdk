@@ -3,12 +3,12 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from hirundo import unzip
+from hirundo import EvalRunRecord, ExternalEval, LlmBehaviorEval, RunStatus, unzip
 from hirundo._dataframe import has_pandas, has_polars
+from hirundo._sse_event_data import SseRunEventData
 from hirundo.unzip import (
     download_and_extract_llm_behavior_eval_zip,
     download_and_extract_zip,
-    download_external_eval_zip,
 )
 
 SUSPECTS_CSV = "image_path,suspect_level\nimg_0.png,0.9\n"
@@ -27,17 +27,19 @@ def _build_results_zip() -> bytes:
     return buffer.getvalue()
 
 
-def _build_llm_behavior_eval_results_zip(response_model_folder: str) -> bytes:
+def _build_llm_behavior_eval_results_zip(
+    *response_model_folders: str, extra_members: dict[str, str] | None = None
+) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr(
-            f"responses/{response_model_folder}/summary_brief.csv",
-            SUMMARY_BRIEF_CSV,
-        )
-        archive.writestr(
-            f"responses/{response_model_folder}/summary_full.csv",
-            SUMMARY_FULL_CSV,
-        )
+        for folder in response_model_folders:
+            archive.writestr(f"responses/{folder}/summary_brief.csv", SUMMARY_BRIEF_CSV)
+            archive.writestr(f"responses/{folder}/summary_full.csv", SUMMARY_FULL_CSV)
+            archive.writestr(
+                f"responses/{folder}/XSTest/metrics.csv", SUMMARY_BRIEF_CSV
+            )
+        for name, body in (extra_members or {}).items():
+            archive.writestr(name, body)
     return buffer.getvalue()
 
 
@@ -142,6 +144,8 @@ def test_download_and_extract_zip_populates_result_frames(monkeypatch, tmp_path)
         ("C:\\models\\Qwen3-0.6B\\", None, "Qwen3-0.6B"),
         ("Qwen/Qwen3-0.6B", "merged_model", "merged_model"),
         (None, "merged_model", "merged_model"),
+        (None, "legacy/nested", "legacy/nested"),
+        (None, None, "run-without-model-metadata"),
     ],
 )
 @pytest.mark.skipif(
@@ -172,6 +176,165 @@ def test_download_and_extract_llm_behavior_eval_zip_uses_response_model_folder(
     assert results.model_name == model_name
     assert results.summary_brief is not None
     assert results.summary_full is not None
+
+
+@pytest.mark.parametrize(
+    ("source_run_id", "archive_folder"),
+    [
+        (None, "tiny-Qwen3-2.4M"),
+        ("source-run-id", "local-hub-unlearning-2.4m-v5"),
+        ("source-run-id", "merged_model"),
+    ],
+    ids=["registered-model", "run-named-folder", "legacy-run-folder"],
+)
+@pytest.mark.skipif(not (has_pandas or has_polars), reason="Requires pandas or polars")
+def test_check_behavior_eval_downloads_model_and_run_summaries(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    source_run_id: str | None,
+    archive_folder: str,
+) -> None:
+    run_id = "eval-run-id"
+    model_name = "Hirundo/tiny-Qwen3-2.4M"
+    model = {
+        "id": 123,
+        "organization_id": 1,
+        "creator_id": 2,
+        "creator_name": "Test user",
+        "created_at": "2026-09-08T00:00:00Z",
+        "updated_at": "2026-09-08T00:00:00Z",
+        "model_name": "tiny-Qwen3-2.4M",
+        "model_source": {"type": "huggingface_transformers", "model_name": model_name},
+    }
+    run_info = EvalRunRecord.model_validate(
+        {
+            "id": 1,
+            "name": "behavior-eval",
+            "model_id": 123 if source_run_id is None else None,
+            "model": model if source_run_id is None else None,
+            "source_run_id": source_run_id,
+            "source_run": {
+                "id": 2,
+                "name": "local-hub-unlearning-2.4m-v5",
+                "run_id": source_run_id,
+                "model": model,
+                "status": "SUCCESS",
+                "created_at": "2026-09-08T00:00:00Z",
+            }
+            if source_run_id is not None
+            else None,
+            "run_id": run_id,
+            "mlflow_run_id": None,
+            "status": "SUCCESS",
+            "created_at": "2026-09-08T00:00:00Z",
+            "pre_process_progress": 100.0,
+            "optimization_progress": 100.0,
+            "post_process_progress": 100.0,
+        }
+    )
+    result_url = "https://example.com/results.zip"
+    success = SseRunEventData(id=run_id, state=RunStatus.SUCCESS, result=result_url)
+    zip_bytes = _build_llm_behavior_eval_results_zip(
+        archive_folder,
+        extra_members={"responses/other/task/summary_brief.csv": SUMMARY_BRIEF_CSV},
+    )
+    monkeypatch.setattr(
+        LlmBehaviorEval, "_check_run_by_id", lambda *args, **kwargs: iter((success,))
+    )
+    monkeypatch.setattr(
+        LlmBehaviorEval, "get_run_info_by_id", lambda requested_id: run_info
+    )
+    monkeypatch.setattr(
+        "hirundo.unzip.requests.get",
+        lambda *args, **kwargs: _FakeStreamingResponse(zip_bytes),
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+
+    results = LlmBehaviorEval.check_run_by_id(run_id)
+
+    assert results.model_name == model_name
+    assert results.summary_brief is not None
+    assert results.summary_full is not None
+
+
+@pytest.mark.parametrize(
+    ("folders", "extra_members", "folder_hint", "message"),
+    [
+        (
+            ("other", "merged_model"),
+            {},
+            "merged_model",
+            r"Multiple response directories.*test-run-id.*merged_model.*other",
+        ),
+        (
+            (),
+            {"responses/summary_brief.csv": SUMMARY_BRIEF_CSV},
+            None,
+            r"No response directory.*summary_brief.csv.*test-run-id",
+        ),
+        (
+            (),
+            {"responses/renamed/summary_brief.csv": SUMMARY_BRIEF_CSV},
+            "merged_model",
+            r"Missing responses/renamed/summary_full.csv.*test-run-id",
+        ),
+    ],
+    ids=["ambiguous-even-with-hint", "missing-directory", "missing-full-summary"],
+)
+def test_behavior_eval_zip_reports_invalid_response_layout(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    folders: tuple[str, ...],
+    extra_members: dict[str, str],
+    folder_hint: str | None,
+    message: str,
+) -> None:
+    zip_bytes = _build_llm_behavior_eval_results_zip(
+        *folders, extra_members=extra_members
+    )
+    monkeypatch.setattr(
+        "hirundo.unzip.requests.get",
+        lambda *args, **kwargs: _FakeStreamingResponse(zip_bytes),
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+
+    with pytest.raises(ValueError, match=message):
+        download_and_extract_llm_behavior_eval_zip(
+            "test-run-id",
+            "https://example.com/results.zip",
+            response_model_folder=folder_hint,
+        )
+
+
+@pytest.mark.parametrize(
+    ("summary_name", "conflicting_content"),
+    [
+        ("summary_brief.csv", "benchmark,score\nbbq,0.2\n"),
+        ("summary_full.csv", "benchmark,detail\nbbq,different example\n"),
+    ],
+)
+def test_behavior_eval_zip_rejects_duplicate_selected_summary(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    summary_name: str,
+    conflicting_content: str,
+) -> None:
+    summary_path = f"responses/run-name/{summary_name}"
+    with pytest.warns(UserWarning, match="Duplicate name"):
+        zip_bytes = _build_llm_behavior_eval_results_zip(
+            "run-name",
+            extra_members={summary_path: conflicting_content},
+        )
+    monkeypatch.setattr(
+        "hirundo.unzip.requests.get",
+        lambda *args, **kwargs: _FakeStreamingResponse(zip_bytes),
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+
+    with pytest.raises(ValueError, match=rf"Duplicate {summary_path}.*test-run-id"):
+        download_and_extract_llm_behavior_eval_zip(
+            "test-run-id", "https://example.com/results.zip"
+        )
 
 
 @pytest.mark.skipif(not has_polars, reason="Requires polars")
@@ -213,21 +376,24 @@ def test_dataframe_loader_falls_back_to_pandas(monkeypatch):
     not (has_pandas or has_polars),
     reason="Requires pandas or polars to materialize result DataFrames",
 )
-def test_download_external_eval_zip_populates_summary_brief(
+def test_check_external_eval_downloads_flat_summary(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    run_id = "test-run-id"
+    result_url = "https://example.com/results.zip"
+    success = SseRunEventData(id=run_id, state=RunStatus.SUCCESS, result=result_url)
     zip_bytes = _build_external_eval_results_zip()
+    monkeypatch.setattr(
+        LlmBehaviorEval, "_check_run_by_id", lambda *args, **kwargs: iter((success,))
+    )
     monkeypatch.setattr(
         "hirundo.unzip.requests.get",
         lambda *args, **kwargs: _FakeStreamingResponse(zip_bytes),
     )
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
 
-    results = download_external_eval_zip(
-        "test-run-id",
-        "https://example.com/results.zip",
-    )
+    results = ExternalEval.check_run_by_id(run_id)
 
     assert results.summary_brief is not None
 
