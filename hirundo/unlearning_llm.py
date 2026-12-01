@@ -236,9 +236,9 @@ class LlmModelOut(BaseModel):
 
 
 class DatasetType(str, Enum):
-    NORMAL = "normal"
-    BIAS = "bias"
-    UNBIAS = "unbias"
+    FORGET = "forget"
+    RETAIN = "retain"
+    UTILITY = "utility"
 
 
 class UnlearningLlmAdvancedOptions(BaseModel):
