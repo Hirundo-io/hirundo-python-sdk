@@ -36,29 +36,29 @@ class EmptyStreamTracker:
     def __init__(
         self, run_id: str, *, error_cls: type[Exception], log: logging.Logger
     ) -> None:
-        self._run_id = run_id
         self._error_cls = error_cls
         self._log = log
-        self._consecutive_empty = 0
-
-    def record_close(self, received_event: bool, *, reconnecting: bool) -> None:
-        if received_event:
-            self._consecutive_empty = 0
-            return
-
-        self._consecutive_empty += 1
-        message = (
-            f"The server closed the event stream for run {self._run_id} "
+        self._message = (
+            f"The server closed the event stream for run {run_id} "
             "without sending a status"
         )
+        self._consecutive_empty = 0
+
+    def record_event(self) -> None:
+        self._consecutive_empty = 0
+
+    def record_empty_close(self) -> None:
+        self._consecutive_empty += 1
         if self._consecutive_empty >= self._limit:
             raise self._error_cls(
-                f"{message} on {self._consecutive_empty} consecutive connections."
+                f"{self._message} on {self._consecutive_empty} consecutive connections."
             )
-        if reconnecting:
+
+    def warn_before_reconnect(self, *, reconnecting: bool) -> None:
+        if reconnecting and self._consecutive_empty:
             self._log.warning(
                 "%s. Reconnecting after empty stream %d of %d.",
-                message,
+                self._message,
                 self._consecutive_empty,
                 self._limit,
             )
@@ -174,15 +174,15 @@ def iter_run_events(
         if retry > max_retries:
             raise error_cls("Max retries reached")
         last_event = None
-        received_event = False
         with httpx.Client(timeout=SSE_TIMEOUT) as client:
             for sse in iter_sse_retrying(
                 client,
                 "GET",
                 url,
                 headers=headers,
+                on_empty_close=empty_streams.record_empty_close,
             ):
-                received_event = True
+                empty_streams.record_event()
                 if sse.event == "ping":
                     continue
                 log.debug(
@@ -197,8 +197,8 @@ def iter_run_events(
                     continue
                 data = _extract_event_data(last_event, error_cls)
                 yield data
-        empty_streams.record_close(received_event, reconnecting=retry < max_retries)
         if _should_retry_after_stream(last_event, status_keys, pending_state_value):
+            empty_streams.warn_before_reconnect(reconnecting=retry < max_retries)
             retry += 1
             continue
         return
@@ -240,16 +240,16 @@ async def aiter_run_events(
         if retry > max_retries:
             raise error_cls("Max retries reached")
         last_event = None
-        received_event = False
         async with httpx.AsyncClient(timeout=SSE_TIMEOUT) as client:
             async_iterator = await aiter_sse_retrying(
                 client,
                 "GET",
                 url,
                 headers=headers or {},
+                on_empty_close=empty_streams.record_empty_close,
             )
             async for sse in async_iterator:
-                received_event = True
+                empty_streams.record_event()
                 if sse.event == "ping":
                     continue
                 log.debug(
@@ -262,8 +262,8 @@ async def aiter_run_events(
                 last_event = json.loads(sse.data)
                 data = _extract_event_data(last_event, error_cls)
                 yield data
-        empty_streams.record_close(received_event, reconnecting=retry < max_retries)
         if _should_retry_after_stream(last_event, status_keys, pending_state_value):
+            empty_streams.warn_before_reconnect(reconnecting=retry < max_retries)
             retry += 1
             continue
         return

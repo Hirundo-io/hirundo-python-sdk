@@ -1,7 +1,7 @@
 import asyncio
 import time
 import uuid
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Callable, Generator
 
 import httpx
 from httpx_sse import ServerSentEvent, SSEError, aconnect_sse, connect_sse
@@ -29,7 +29,10 @@ def iter_sse_retrying(
     method: str,
     url: str,
     headers: dict[str, str] | None = None,
+    *,
+    on_empty_close: Callable[[], None] | None = None,
 ) -> Generator[ServerSentEvent, None, None]:
+    """Yield events with transport retries and report a clean, empty SSE response."""
     if headers is None:
         headers = {}
     last_event_id = ""
@@ -63,11 +66,13 @@ def iter_sse_retrying(
                 if last_event_id:
                     connect_headers["Last-Event-ID"] = last_event_id
 
+                yielded_event = False
                 with connect_sse(
                     client, method, url, headers=connect_headers
                 ) as event_source:
                     try:
                         for sse in event_source.iter_sse():
+                            yielded_event = True
                             last_event_id = sse.id
 
                             if sse.retry is not None:
@@ -81,12 +86,16 @@ def iter_sse_retrying(
                             headers=connect_headers,
                             timeout=READ_TIMEOUT,
                         )
+                        yielded_event = True
                         yield ServerSentEvent(
                             event="",
                             data=response.text,
                             id=uuid.uuid4().hex,
                             retry=None,
                         )
+
+                if not yielded_event and on_empty_close is not None:
+                    on_empty_close()
 
     return _iter_sse()
 
@@ -96,7 +105,10 @@ async def aiter_sse_retrying(
     method: str,
     url: str,
     headers: dict[str, str],
+    *,
+    on_empty_close: Callable[[], None] | None = None,
 ) -> AsyncGenerator[ServerSentEvent, None]:
+    """Yield events with transport retries and report a clean, empty SSE response."""
     last_event_id = ""
     reconnection_delay = 0.0
 
@@ -124,11 +136,13 @@ async def aiter_sse_retrying(
                 if last_event_id:
                     connect_headers["Last-Event-ID"] = last_event_id
 
+                yielded_event = False
                 async with aconnect_sse(
                     client, method, url, headers=connect_headers
                 ) as event_source:
                     try:
                         async for sse in event_source.aiter_sse():
+                            yielded_event = True
                             last_event_id = sse.id
 
                             if sse.retry is not None:
@@ -138,11 +152,15 @@ async def aiter_sse_retrying(
                     except SSEError:
                         logger.error("SSE error occurred. Trying regular request")
                         response = await client.get(url, headers=connect_headers)
+                        yielded_event = True
                         yield ServerSentEvent(
                             event="",
                             data=response.text,
                             id=uuid.uuid4().hex,
                             retry=None,
                         )
+
+                if not yielded_event and on_empty_close is not None:
+                    on_empty_close()
 
     return _iter_sse()
