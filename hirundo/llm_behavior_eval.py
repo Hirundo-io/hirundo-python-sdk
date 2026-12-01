@@ -24,6 +24,7 @@ from hirundo._llm_sources import (
 from hirundo._run_checking import (
     DEFAULT_MAX_RETRIES,
     STATUS_TO_PROGRESS_MAP,
+    EmptyStreamTracker,
     build_status_text_map,
     get_state,
     handle_run_failure,
@@ -442,10 +443,14 @@ class LlmBehaviorEval:
         stop_on_manual_approval: bool = False,
     ) -> Generator[SseRunEventData, None, None]:
         retry_count = 0
+        empty_streams = EmptyStreamTracker(
+            run_id, error_cls=HirundoLlmBehaviorEvalError, log=logger
+        )
         while True:
             if retry_count > max_retries:
                 raise HirundoLlmBehaviorEvalError("Max retries reached")
             last_payload = None
+            received_event = False
             with httpx.Client(timeout=SSE_TIMEOUT) as client:
                 for sse_event in iter_sse_retrying(
                     client,
@@ -453,11 +458,15 @@ class LlmBehaviorEval:
                     f"{API_HOST}/llm-behavior-eval/run/{run_id}",
                     headers=get_headers(),
                 ):
+                    received_event = True
                     if sse_event.event == "ping":
                         continue
                     payload = _parse_sse_payload(sse_event.data)
                     last_payload = payload
                     yield payload
+            empty_streams.record_close(
+                received_event, reconnecting=retry_count < max_retries
+            )
             last_state = get_state(last_payload, ("state",)) if last_payload else None
             if last_state not in {
                 RunStatus.SUCCESS.value,
@@ -613,6 +622,9 @@ class LlmBehaviorEval:
         """
         logger.debug("Checking run with ID: %s", run_id)
         retry_count = 0
+        empty_streams = EmptyStreamTracker(
+            run_id, error_cls=HirundoLlmBehaviorEvalError, log=logger
+        )
         terminal_states = {
             RunStatus.SUCCESS,
             RunStatus.FAILURE,
@@ -622,6 +634,7 @@ class LlmBehaviorEval:
         }
         while retry_count <= max_retries:
             last_state = None
+            received_event = False
             async with httpx.AsyncClient(timeout=SSE_TIMEOUT) as client:
                 async_iterator = await aiter_sse_retrying(
                     client,
@@ -630,11 +643,15 @@ class LlmBehaviorEval:
                     headers=get_headers(),
                 )
                 async for sse_event in async_iterator:
+                    received_event = True
                     if sse_event.event == "ping":
                         continue
                     payload = _parse_sse_payload(sse_event.data)
                     last_state = payload.state
                     yield payload
+            empty_streams.record_close(
+                received_event, reconnecting=retry_count < max_retries
+            )
             if last_state in terminal_states:
                 return
             retry_count += 1

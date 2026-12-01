@@ -1,4 +1,5 @@
 import json
+import logging
 from collections.abc import AsyncGenerator, Generator
 
 import httpx
@@ -25,6 +26,42 @@ STATUS_TO_PROGRESS_MAP = {
     RunStatus.REVOKED.value: 100.0,
     RunStatus.REJECTED.value: 0.0,
 }
+
+
+class EmptyStreamTracker:
+    """Track consecutive event streams that close without yielding an event."""
+
+    _limit = 3
+
+    def __init__(
+        self, run_id: str, *, error_cls: type[Exception], log: logging.Logger
+    ) -> None:
+        self._run_id = run_id
+        self._error_cls = error_cls
+        self._log = log
+        self._consecutive_empty = 0
+
+    def record_close(self, received_event: bool, *, reconnecting: bool) -> None:
+        if received_event:
+            self._consecutive_empty = 0
+            return
+
+        self._consecutive_empty += 1
+        message = (
+            f"The server closed the event stream for run {self._run_id} "
+            "without sending a status"
+        )
+        if self._consecutive_empty >= self._limit:
+            raise self._error_cls(
+                f"{message} on {self._consecutive_empty} consecutive connections."
+            )
+        if reconnecting:
+            self._log.warning(
+                "%s. Reconnecting after empty stream %d of %d.",
+                message,
+                self._consecutive_empty,
+                self._limit,
+            )
 
 
 def build_status_text_map(
@@ -104,6 +141,7 @@ def _should_retry_after_stream(
 def iter_run_events(
     url: str,
     *,
+    run_id: str,
     headers: dict[str, str] | None = None,
     retry: int = 0,
     max_retries: int = DEFAULT_MAX_RETRIES,
@@ -117,11 +155,12 @@ def iter_run_events(
 
     Args:
         url: SSE endpoint URL.
+        run_id: Run ID included in empty-stream warnings and errors.
         headers: Optional HTTP headers.
         retry: Internal retry counter (do not set manually).
         max_retries: Maximum reconnections after a stream closes without a
             terminal state. SSE connection failures use the shared connection
-            retry policy separately.
+            retry policy separately. Consecutive empty streams have a lower limit.
         pending_state_value: State value that triggers a re-check loop.
         status_keys: Payload keys to search for the run state.
         error_cls: Exception type to raise on errors.
@@ -130,10 +169,12 @@ def iter_run_events(
     Yields:
         Event payloads decoded from the SSE data field.
     """
+    empty_streams = EmptyStreamTracker(run_id, error_cls=error_cls, log=log)
     while True:
         if retry > max_retries:
             raise error_cls("Max retries reached")
         last_event = None
+        received_event = False
         with httpx.Client(timeout=SSE_TIMEOUT) as client:
             for sse in iter_sse_retrying(
                 client,
@@ -141,6 +182,7 @@ def iter_run_events(
                 url,
                 headers=headers,
             ):
+                received_event = True
                 if sse.event == "ping":
                     continue
                 log.debug(
@@ -155,6 +197,7 @@ def iter_run_events(
                     continue
                 data = _extract_event_data(last_event, error_cls)
                 yield data
+        empty_streams.record_close(received_event, reconnecting=retry < max_retries)
         if _should_retry_after_stream(last_event, status_keys, pending_state_value):
             retry += 1
             continue
@@ -164,6 +207,7 @@ def iter_run_events(
 async def aiter_run_events(
     url: str,
     *,
+    run_id: str,
     headers: dict[str, str] | None = None,
     retry: int = 0,
     max_retries: int = DEFAULT_MAX_RETRIES,
@@ -177,11 +221,12 @@ async def aiter_run_events(
 
     Args:
         url: SSE endpoint URL.
+        run_id: Run ID included in empty-stream warnings and errors.
         headers: Optional HTTP headers.
         retry: Internal retry counter (do not set manually).
         max_retries: Maximum reconnections after a stream closes without a
             terminal state. SSE connection failures use the shared connection
-            retry policy separately.
+            retry policy separately. Consecutive empty streams have a lower limit.
         pending_state_value: State value that triggers a re-check loop.
         status_keys: Payload keys to search for the run state.
         error_cls: Exception type to raise on errors.
@@ -190,10 +235,12 @@ async def aiter_run_events(
     Yields:
         Event payloads decoded from the SSE data field.
     """
+    empty_streams = EmptyStreamTracker(run_id, error_cls=error_cls, log=log)
     while True:
         if retry > max_retries:
             raise error_cls("Max retries reached")
         last_event = None
+        received_event = False
         async with httpx.AsyncClient(timeout=SSE_TIMEOUT) as client:
             async_iterator = await aiter_sse_retrying(
                 client,
@@ -202,6 +249,7 @@ async def aiter_run_events(
                 headers=headers or {},
             )
             async for sse in async_iterator:
+                received_event = True
                 if sse.event == "ping":
                     continue
                 log.debug(
@@ -214,6 +262,7 @@ async def aiter_run_events(
                 last_event = json.loads(sse.data)
                 data = _extract_event_data(last_event, error_cls)
                 yield data
+        empty_streams.record_close(received_event, reconnecting=retry < max_retries)
         if _should_retry_after_stream(last_event, status_keys, pending_state_value):
             retry += 1
             continue
