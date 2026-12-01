@@ -528,6 +528,7 @@ class LlmUnlearningRun:
     def _check_run_by_id(run_id: str, retry=0) -> Generator[dict, None, None]:
         yield from iter_run_events(
             f"{API_HOST}/unlearning-llm/run/{run_id}",
+            run_id=run_id,
             headers=get_headers(),
             retry=retry,
             status_keys=("state", "status"),
@@ -645,6 +646,7 @@ class LlmUnlearningRun:
         logger.debug("Checking run with ID: %s", run_id)
         async for iteration in aiter_run_events(
             f"{API_HOST}/unlearning-llm/run/{run_id}",
+            run_id=run_id,
             headers=get_headers(),
             retry=retry,
             status_keys=("state", "status"),

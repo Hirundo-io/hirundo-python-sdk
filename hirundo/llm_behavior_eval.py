@@ -24,6 +24,7 @@ from hirundo._llm_sources import (
 from hirundo._run_checking import (
     DEFAULT_MAX_RETRIES,
     STATUS_TO_PROGRESS_MAP,
+    EmptyStreamTracker,
     build_status_text_map,
     get_state,
     handle_run_failure,
@@ -442,6 +443,18 @@ class LlmBehaviorEval:
         stop_on_manual_approval: bool = False,
     ) -> Generator[SseRunEventData, None, None]:
         retry_count = 0
+        empty_streams = EmptyStreamTracker(
+            run_id, error_cls=HirundoLlmBehaviorEvalError, log=logger
+        )
+        terminal_states = {
+            RunStatus.SUCCESS.value,
+            RunStatus.FAILURE.value,
+            RunStatus.REJECTED.value,
+            RunStatus.REVOKED.value,
+        }
+        if stop_on_manual_approval:
+            terminal_states.add(RunStatus.AWAITING_MANUAL_APPROVAL.value)
+
         while True:
             if retry_count > max_retries:
                 raise HirundoLlmBehaviorEvalError("Max retries reached")
@@ -452,31 +465,20 @@ class LlmBehaviorEval:
                     "GET",
                     f"{API_HOST}/llm-behavior-eval/run/{run_id}",
                     headers=get_headers(),
+                    on_empty_close=empty_streams.record_empty_close,
                 ):
+                    empty_streams.record_event()
                     if sse_event.event == "ping":
                         continue
                     payload = _parse_sse_payload(sse_event.data)
                     last_payload = payload
                     yield payload
             last_state = get_state(last_payload, ("state",)) if last_payload else None
-            if last_state not in {
-                RunStatus.SUCCESS.value,
-                RunStatus.FAILURE.value,
-                RunStatus.REJECTED.value,
-                RunStatus.REVOKED.value,
-                RunStatus.AWAITING_MANUAL_APPROVAL.value,
-            }:
-                retry_count += 1
-                time.sleep(RECONNECT_DELAY_SECONDS)
-                continue
-            if (
-                last_state == RunStatus.AWAITING_MANUAL_APPROVAL.value
-                and not stop_on_manual_approval
-            ):
-                retry_count += 1
-                time.sleep(RECONNECT_DELAY_SECONDS)
-                continue
-            return
+            if last_state in terminal_states:
+                return
+            empty_streams.warn_before_reconnect(reconnecting=retry_count < max_retries)
+            retry_count += 1
+            time.sleep(RECONNECT_DELAY_SECONDS)
 
     @staticmethod
     @overload
@@ -613,6 +615,9 @@ class LlmBehaviorEval:
         """
         logger.debug("Checking run with ID: %s", run_id)
         retry_count = 0
+        empty_streams = EmptyStreamTracker(
+            run_id, error_cls=HirundoLlmBehaviorEvalError, log=logger
+        )
         terminal_states = {
             RunStatus.SUCCESS,
             RunStatus.FAILURE,
@@ -628,8 +633,10 @@ class LlmBehaviorEval:
                     "GET",
                     f"{API_HOST}/llm-behavior-eval/run/{run_id}",
                     headers=get_headers(),
+                    on_empty_close=empty_streams.record_empty_close,
                 )
                 async for sse_event in async_iterator:
+                    empty_streams.record_event()
                     if sse_event.event == "ping":
                         continue
                     payload = _parse_sse_payload(sse_event.data)
@@ -637,6 +644,7 @@ class LlmBehaviorEval:
                     yield payload
             if last_state in terminal_states:
                 return
+            empty_streams.warn_before_reconnect(reconnecting=retry_count < max_retries)
             retry_count += 1
             await asyncio.sleep(RECONNECT_DELAY_SECONDS)
         raise HirundoLlmBehaviorEvalError("Max retries reached")
