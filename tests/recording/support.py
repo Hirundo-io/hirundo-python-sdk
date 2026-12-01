@@ -96,6 +96,7 @@ MATCHED_HEADER_NAMES = (
 )
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 SHA256_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
+INERT_STORAGE_BUCKET_PATTERN = re.compile(r"sdk-[a-z2-7]{52}\.test")
 
 JsonScalar: TypeAlias = None | bool | int | float | str
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
@@ -359,6 +360,15 @@ def _is_loopback(hostname: str | None) -> bool:
         return False
 
 
+def _sanitize_storage_bucket(bucket: str) -> str:
+    # The VCR hooks and artifact publisher both sanitize the same interactions.
+    if INERT_STORAGE_BUCKET_PATTERN.fullmatch(bucket):
+        return bucket
+    digest = hashlib.sha256(bucket.encode("utf-8")).digest()
+    alias = base64.b32encode(digest).decode("ascii").lower().rstrip("=")
+    return f"sdk-{alias}.test"
+
+
 def _sanitize_url(url: str, *, normalize_external_host: bool = False) -> str:
     parts = urlsplit(url)
     sanitized_query = [
@@ -374,10 +384,13 @@ def _sanitize_url(url: str, *, normalize_external_host: bool = False) -> str:
     ]
     scheme = parts.scheme
     netloc = parts.netloc
-    if normalize_external_host and parts.hostname and not _is_loopback(parts.hostname):
-        inert_parts = urlsplit(INERT_API_ORIGIN)
-        scheme = inert_parts.scheme
-        netloc = inert_parts.netloc
+    if normalize_external_host and parts.hostname:
+        if scheme in {"s3", "gs"}:
+            netloc = _sanitize_storage_bucket(parts.hostname)
+        elif not _is_loopback(parts.hostname):
+            inert_parts = urlsplit(INERT_API_ORIGIN)
+            scheme = inert_parts.scheme
+            netloc = inert_parts.netloc
     return urlunsplit(
         (
             scheme,
@@ -429,16 +442,23 @@ def _is_absolute_url(value: str) -> bool:
 
 def _sanitize_json(value: JsonValue) -> JsonValue:
     if isinstance(value, dict):
-        return {
-            key: REDACTED
-            if _json_field_name(key) in SENSITIVE_BODY_NAMES
-            else SANITIZED_ORGANIZATION_ID
-            if _json_field_name(key).endswith("organization_id")
-            and isinstance(item, int)
-            and not isinstance(item, bool)
-            else _sanitize_json(item)
-            for key, item in value.items()
-        }
+        sanitized: dict[str, JsonValue] = {}
+        for key, item in value.items():
+            field_name = _json_field_name(key)
+            if field_name in SENSITIVE_BODY_NAMES:
+                sanitized[key] = REDACTED
+            elif (
+                field_name.endswith("organization_id")
+                and isinstance(item, int)
+                and not isinstance(item, bool)
+            ):
+                sanitized[key] = SANITIZED_ORGANIZATION_ID
+            elif field_name == "bucket_name" and isinstance(item, str):
+                # GCP configuration stores the bucket separately from its gs:// URLs.
+                sanitized[key] = _sanitize_storage_bucket(item)
+            else:
+                sanitized[key] = _sanitize_json(item)
+        return sanitized
     if isinstance(value, list):
         return [_sanitize_json(item) for item in value]
     if isinstance(value, str) and _is_absolute_url(value):

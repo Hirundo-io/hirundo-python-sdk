@@ -6,10 +6,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, TypedDict
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
 import requests
+from hirundo import QADataset
 from requests.adapters import HTTPAdapter
 from tests.recording.support import (
     Cassette,
@@ -344,6 +346,67 @@ def test_sanitizer_redacts_storage_provider_credentials() -> None:
         },
         "git": {"password": "<redacted>"},
     }
+
+
+@pytest.mark.parametrize(("provider", "scheme"), [("s3", "s3"), ("gcp", "gs")])
+def test_sanitized_storage_dataset_can_be_read_by_sdk(
+    provider: str, scheme: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bucket = "bucket-before-sanitizing"
+    other_bucket = "a-different-bucket-before-sanitizing"
+    bucket_url = f"{scheme}://{bucket}"
+    storage = (
+        {"bucket_url": bucket_url, "region_name": "us-east-2"}
+        if provider == "s3"
+        else {"bucket_name": bucket, "project": "test-project"}
+    )
+    recorded = cassette()
+    _, response_message = first_exchange(recorded)
+    response_message["status"] = {"code": 200, "message": "OK"}
+    response_message["headers"] = {"Content-Type": ["application/json"]}
+    response_message["body"] = {
+        "string": json.dumps(
+            {
+                "id": 123,
+                "name": "sdk-http-recording-dataset",
+                "labeling_type": "SingleLabelClassification",
+                "storage_config": {
+                    "name": "sdk-http-recording-storage",
+                    "type": provider.upper(),
+                    provider: storage,
+                },
+                "data_root_url": f"{bucket_url}/data",
+                "other_url": f"{scheme}://{other_bucket}/data",
+                "labeling_info": {
+                    "type": "HirundoCSV",
+                    "csv_url": f"{bucket_url}/metadata.csv",
+                },
+            }
+        )
+    }
+
+    sanitized = sanitize_cassette(recorded, seeded_secrets=["seed-secret"])
+    assert sanitize_cassette(sanitized, seeded_secrets=["seed-secret"]) == sanitized
+    _, sanitized_message = first_exchange(sanitized)
+    body = body_container(sanitized_message)["string"]
+    assert isinstance(body, str)
+    sdk_response = requests.Response()
+    sdk_response.status_code = 200
+    monkeypatch.setattr(sdk_response, "json", lambda: json.loads(body))
+    monkeypatch.setattr(
+        "hirundo.dataset_qa.requests.get", lambda *args, **kwargs: sdk_response
+    )
+
+    dataset = QADataset.get_by_id(123)
+
+    assert dataset.id == 123
+    storage_url = urlsplit(str(dataset.data_root_url))
+    other_url = urlsplit(json.loads(body)["other_url"])
+    assert storage_url.scheme == other_url.scheme == scheme
+    assert storage_url.path == other_url.path == "/data"
+    assert storage_url.hostname != other_url.hostname
+    assert bucket not in body
+    assert other_bucket not in body
 
 
 def test_before_record_request_recalculates_case_insensitive_content_length() -> None:
