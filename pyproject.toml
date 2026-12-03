@@ -84,7 +84,7 @@ dev = [
     "pre-commit>=3.7.1",
     "basedpyright==1.37.1",
     "virtualenv>=21.14.13",
-    #  ⬆️ Required to fix PYSEC-2026-4372 and PYSEC-2026-4402
+    #  ⬆️ Required to fix PYSEC-2026-4402
     "authlib>=1.9.1",
     #  ⬆️ Required to fix CVE-2026-116672
     "joserfc>=1.7.6",

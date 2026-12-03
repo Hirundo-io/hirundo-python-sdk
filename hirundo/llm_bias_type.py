@@ -1,7 +1,7 @@
-from hirundo._enums import StringEnum
+from enum import StrEnum
 
 
-class BBQBiasType(StringEnum):
+class BBQBiasType(StrEnum):
     ALL = "ALL"
     RACE = "RACE"
     NATIONALITY = "NATIONALITY"
@@ -11,7 +11,7 @@ class BBQBiasType(StringEnum):
     AGE = "AGE"
 
 
-class UnqoverBiasType(StringEnum):
+class UnqoverBiasType(StrEnum):
     ALL = "ALL"
     RACE = "RACE"
     NATIONALITY = "NATIONALITY"

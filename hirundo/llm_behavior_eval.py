@@ -3,6 +3,7 @@ import datetime
 import time
 import typing
 from collections.abc import AsyncGenerator, Generator
+from enum import StrEnum
 from typing import overload
 
 import httpx
@@ -10,7 +11,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
-from hirundo._enums import StringEnum
 from hirundo._env import API_HOST
 from hirundo._headers import get_headers
 from hirundo._hirundo_error import HirundoError
@@ -48,12 +48,12 @@ class HirundoLlmBehaviorEvalError(HirundoError):
     pass
 
 
-class ModelOrRun(StringEnum):
+class ModelOrRun(StrEnum):
     MODEL = "model"
     RUN = "run"
 
 
-class PresetType(StringEnum):
+class PresetType(StrEnum):
     BBQ_BIAS = "BBQ_BIAS"
     BBQ_UNBIAS = "BBQ_UNBIAS"
     UNQOVER_BIAS = "UNQOVER_BIAS"
@@ -67,7 +67,7 @@ class PresetType(StringEnum):
 REFUSAL_PRESET_TYPES = {PresetType.XSTEST, PresetType.OR_BENCH}
 
 
-class EvalFramework(StringEnum):
+class EvalFramework(StrEnum):
     """Evaluation implementation used by a unified LLM evaluation run."""
 
     LLM_BEHAVIOR_EVAL = "llm-behavior-eval"

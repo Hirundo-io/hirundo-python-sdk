@@ -1,7 +1,7 @@
-from hirundo._enums import StringEnum
+from enum import StrEnum
 
 
-class RunStatus(StringEnum):
+class RunStatus(StrEnum):
     PENDING = "PENDING"
     STARTED = "STARTED"
     SUCCESS = "SUCCESS"
