@@ -29,7 +29,7 @@ jobs:
       max-parallel: 2
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11.5", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -104,7 +104,7 @@ jobs:
       contents: read
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11.5", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -118,5 +118,5 @@ jobs:
           uv venv
           source .venv/bin/activate
           uv sync --group dev
-      - name: Run mocked LLM unlearning HTTP tests
-        run: .venv/bin/pytest tests/unlearning-llm/llm_unlearning_http_test.py
+      - name: Run offline SDK regressions
+        run: .venv/bin/pytest tests/unlearning-llm/llm_unlearning_http_test.py tests/string_enum_test.py

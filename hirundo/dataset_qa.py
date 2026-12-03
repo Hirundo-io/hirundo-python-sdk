@@ -1,7 +1,7 @@
 import datetime
 import typing
 from collections.abc import AsyncGenerator, Generator
-from enum import Enum
+from enum import StrEnum
 from typing import overload
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -98,7 +98,7 @@ class ObjectDetectionRunArgs(ClassificationRunArgs):
 RunArgs = ClassificationRunArgs | ObjectDetectionRunArgs
 
 
-class AugmentationName(str, Enum):
+class AugmentationName(StrEnum):
     RANDOM_HORIZONTAL_FLIP = "RandomHorizontalFlip"
     RANDOM_VERTICAL_FLIP = "RandomVerticalFlip"
     RANDOM_ROTATION = "RandomRotation"
@@ -110,7 +110,7 @@ class AugmentationName(str, Enum):
     MASK_FEATURES = "MaskFeatures"
 
 
-class ModalityType(str, Enum):
+class ModalityType(StrEnum):
     RADAR = "RADAR"
     VISION = "VISION"
     SPEECH = "SPEECH"

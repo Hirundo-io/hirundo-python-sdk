@@ -1,6 +1,6 @@
 ARG PLATFORM=linux/amd64
 
-FROM --platform=${PLATFORM} ghcr.io/astral-sh/uv:python3.10-trixie
+FROM --platform=${PLATFORM} ghcr.io/astral-sh/uv:python3.11-trixie
 
 COPY . .
 

@@ -1,7 +1,7 @@
-from enum import Enum
+from enum import StrEnum
 
 
-class BBQBiasType(str, Enum):
+class BBQBiasType(StrEnum):
     ALL = "ALL"
     RACE = "RACE"
     NATIONALITY = "NATIONALITY"
@@ -11,7 +11,7 @@ class BBQBiasType(str, Enum):
     AGE = "AGE"
 
 
-class UnqoverBiasType(str, Enum):
+class UnqoverBiasType(StrEnum):
     ALL = "ALL"
     RACE = "RACE"
     NATIONALITY = "NATIONALITY"
