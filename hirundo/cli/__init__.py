@@ -398,14 +398,21 @@ def setup(
     normalized_api_host = fix_api_host(api_host)
     env_location = _preferred_env_location()
     # Save the host first, so a failed host write leaves the old setup untouched,
-    # and put the old host back if the key then cannot be saved, so the new host
-    # is never paired with the old key.
+    # and put the old host back if the key then cannot be saved for any reason,
+    # including Ctrl+C, so the new host is not left paired with the old key.
     previous_api_host = _read_env_value(env_location, "HIRUNDO_API_HOST")
     saved_to = upsert_env("HIRUNDO_API_HOST", normalized_api_host, env_location)
     try:
         _save_api_key(api_key, normalized_api_host, key_storage, env_location)
-    except Exception:
-        _restore_env_value(env_location, "HIRUNDO_API_HOST", previous_api_host)
+    except BaseException:
+        try:
+            _restore_env_value(env_location, "HIRUNDO_API_HOST", previous_api_host)
+        except Exception:
+            error(
+                "The API key could not be saved, and the previous API host could "
+                f"not be restored. The API host is now {normalized_api_host}, but "
+                "the old API key may still be saved. Run `hirundo setup` again."
+            )
         raise
     _report_api_host_saved(saved_to)
 

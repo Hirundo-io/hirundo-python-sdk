@@ -362,6 +362,56 @@ def test_setup_removes_new_host_when_api_key_cannot_be_saved(
     assert dotenv_values(dotenv_path) == {"HIRUNDO_API_KEY": "old-secret"}
 
 
+def test_setup_restores_previous_host_when_interrupted_while_saving_api_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    previous_config = (
+        "HIRUNDO_API_HOST='https://old.example.com'\nHIRUNDO_API_KEY='old-secret'\n"
+    )
+    dotenv_path.write_text(previous_config)
+    _use_home_config(monkeypatch, dotenv_path)
+
+    def interrupt(api_host: str, api_key: str) -> str:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("hirundo.cli.save_api_key_to_keyring", interrupt)
+
+    with pytest.raises(KeyboardInterrupt):
+        setup("new-secret", "https://new.example.com", KeyStorage.KEYRING)
+
+    assert dotenv_path.read_text() == previous_config
+
+
+def test_setup_reports_failed_host_restore_and_keeps_api_key_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    dotenv_path.write_text(
+        "HIRUNDO_API_HOST='https://old.example.com'\nHIRUNDO_API_KEY='old-secret'\n"
+    )
+    _use_home_config(monkeypatch, dotenv_path)
+    errors: list[str] = []
+    monkeypatch.setattr("hirundo.cli.error", errors.append)
+
+    def lock_config_and_fail(api_host: str, api_key: str) -> str:
+        (tmp_path / "..hirundo.conf.hirundo.lock").touch()
+        raise KeyringUnavailableError
+
+    monkeypatch.setattr("hirundo.cli.save_api_key_to_keyring", lock_config_and_fail)
+
+    with pytest.raises(typer.BadParameter, match="No usable operating-system keyring"):
+        setup("new-secret", "https://new.example.com", KeyStorage.KEYRING)
+
+    assert len(errors) == 1
+    assert "https://new.example.com" in errors[0]
+    assert "hirundo setup" in errors[0]
+    assert dotenv_values(dotenv_path) == {
+        "HIRUNDO_API_HOST": "https://new.example.com",
+        "HIRUNDO_API_KEY": "old-secret",
+    }
+
+
 def test_setup_keeps_previous_key_when_api_host_cannot_be_saved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
