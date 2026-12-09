@@ -6,6 +6,7 @@ from hirundo.cli._common import (
     ArchivedOption,
     WaitOption,
     check_run_and_print,
+    error,
     hirundo_epilog,
     make_app,
     print_runs_table,
@@ -36,6 +37,16 @@ def eval_run(
         str | None,
         typer.Option("--source-run-id", help="ID of the unlearning run to evaluate."),
     ] = None,
+    bias_type: Annotated[
+        str | None,
+        typer.Option(
+            "--bias-type",
+            help=(
+                "Bias type to evaluate, for the BBQ_BIAS, BBQ_UNBIAS, and "
+                "UNQOVER_BIAS presets, e.g. GENDER."
+            ),
+        ),
+    ] = None,
     name: Annotated[
         str | None,
         typer.Option("--name", help="Optional name for this evaluation run."),
@@ -53,6 +64,13 @@ def eval_run(
         ModelOrRun,
         PresetType,
     )
+    from hirundo.llm_bias_type import BBQBiasType, UnqoverBiasType
+
+    bias_types_by_preset: dict[PresetType, type[BBQBiasType | UnqoverBiasType]] = {
+        PresetType.BBQ_BIAS: BBQBiasType,
+        PresetType.BBQ_UNBIAS: BBQBiasType,
+        PresetType.UNQOVER_BIAS: UnqoverBiasType,
+    }
 
     require_exactly_one(("--model-id", model_id), ("--source-run-id", source_run_id))
 
@@ -60,11 +78,22 @@ def eval_run(
         source_run_id = validate_run_id(source_run_id)
 
     preset_type = validate_enum(preset, PresetType, "preset")
+    validated_bias_type = None
+    if bias_type is not None:
+        bias_type_enum = bias_types_by_preset.get(preset_type)
+        if bias_type_enum is None:
+            supported_presets = ", ".join(
+                supported_preset.value for supported_preset in bias_types_by_preset
+            )
+            error(f"--bias-type is only supported for presets: {supported_presets}.")
+            raise typer.Exit(code=1)
+        validated_bias_type = validate_enum(bias_type, bias_type_enum, "bias type")
     model_or_run = ModelOrRun.MODEL if model_id is not None else ModelOrRun.RUN
     run_info = EvalRunInfo(
         model_id=model_id,
         source_run_id=source_run_id,
         preset_type=preset_type,
+        bias_type=validated_bias_type,
         name=name,
     )
 
