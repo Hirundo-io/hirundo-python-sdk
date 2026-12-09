@@ -114,12 +114,12 @@ def delete_api_key_from_keyring(api_host: str) -> bool:
         api_host: API server address used to identify the credential.
 
     Returns:
-        True when a credential was deleted, otherwise False.
+        True when a credential was deleted, or False when none was stored.
+
+    Raises:
+        KeyringUnavailableError: The keyring cannot be checked for a credential.
     """
-    try:
-        _require_keyring_backend()
-    except KeyringUnavailableError:
-        return False
+    _require_keyring_backend()
     try:
         keyring.delete_password(KEYRING_SERVICE, normalize_api_host(api_host))
     except PasswordDeleteError:

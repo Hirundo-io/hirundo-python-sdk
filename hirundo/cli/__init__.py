@@ -253,7 +253,11 @@ def _save_api_key_to_file(
     # A keyring key takes precedence over the file, so it must be removed before
     # the file key is reported as active, and restored if the file write fails.
     previous_api_key = load_api_key_from_keyring(api_host)
-    delete_api_key_from_keyring(api_host)
+    try:
+        delete_api_key_from_keyring(api_host)
+        keyring_checked = True
+    except KeyringUnavailableError:
+        keyring_checked = False
     try:
         saved_to = upsert_env("HIRUNDO_API_KEY", api_key, env_location)
     except Exception:
@@ -263,6 +267,13 @@ def _save_api_key_to_file(
     location = _location_label(saved_to)
     success(f"API key saved to [bold]{location}[/bold].")
     warn(f"Keep [bold]{location}[/bold] private; it contains your secret API key.")
+    if not keyring_checked:
+        warn(
+            "Could not check the operating-system keyring for an older API key. "
+            f"If one is stored there, it is used instead of [bold]{location}[/bold] "
+            "whenever the keyring is available. To remove it, run `hirundo "
+            "set-api-key --key-storage file` where the keyring works."
+        )
 
 
 def _save_api_key(

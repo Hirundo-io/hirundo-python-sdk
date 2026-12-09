@@ -120,11 +120,12 @@ def test_delete_skips_untrusted_backend(monkeypatch: pytest.MonkeyPatch) -> None
         lambda service, account: deleted_accounts.append(account),
     )
 
-    assert delete_api_key_from_keyring("https://api.hirundo.io") is False
+    with pytest.raises(KeyringUnavailableError):
+        delete_api_key_from_keyring("https://api.hirundo.io")
     assert deleted_accounts == []
 
 
-def test_delete_treats_keyring_discovery_failure_as_absent(
+def test_delete_reports_keyring_discovery_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fail_discovery() -> None:
@@ -132,7 +133,8 @@ def test_delete_treats_keyring_discovery_failure_as_absent(
 
     monkeypatch.setattr("hirundo._credentials.keyring.get_keyring", fail_discovery)
 
-    assert delete_api_key_from_keyring("https://api.hirundo.io") is False
+    with pytest.raises(KeyringUnavailableError):
+        delete_api_key_from_keyring("https://api.hirundo.io")
 
 
 def test_delete_keyring_preserves_backend_failure(
