@@ -16,7 +16,11 @@ from hirundo.cli import (
     app,
     setup,
 )
+from keyring.errors import KeyringLocked
 from typer.testing import CliRunner
+
+TrustedBackend = type("Keyring", (), {"priority": 5})
+TrustedBackend.__module__ = "keyring.backends.macOS"
 
 
 def test_upsert_env_creates_private_file_and_quotes_value(tmp_path: Path) -> None:
@@ -273,19 +277,87 @@ def test_save_api_key_explicit_keyring_fails_closed(
         )
 
 
-def test_explicit_file_storage_does_not_write_when_keyring_cleanup_fails(
+def _use_home_config(monkeypatch: pytest.MonkeyPatch, dotenv_path: Path) -> None:
+    monkeypatch.setattr(EnvLocation.HOME, "_value_", dotenv_path)
+    monkeypatch.setattr("hirundo.cli._preferred_env_location", lambda: EnvLocation.HOME)
+
+
+def test_explicit_file_storage_writes_file_when_keyring_is_locked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dotenv_path = tmp_path / ".hirundo.conf"
-    location = EnvLocation.HOME
-    monkeypatch.setattr(location, "_value_", dotenv_path)
+    _use_home_config(monkeypatch, dotenv_path)
+    warnings = _capture_warnings(monkeypatch)
+
+    def locked_get_password(service: str, account: str) -> str | None:
+        raise KeyringLocked("Failed to unlock the keyring!")
+
     monkeypatch.setattr(
-        "hirundo.cli.delete_api_key_from_keyring",
-        Mock(side_effect=RuntimeError("backend failed")),
+        "hirundo._credentials.keyring.get_keyring", lambda: TrustedBackend()
+    )
+    monkeypatch.setattr(
+        "hirundo._credentials.keyring.get_password", locked_get_password
     )
 
-    with pytest.raises(RuntimeError, match="backend failed"):
-        _save_api_key("new-secret", "https://api.hirundo.io", KeyStorage.FILE, location)
+    result = CliRunner().invoke(
+        app, ["set-api-key", "--api-key", "dummy", "--key-storage", "file"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert dotenv_values(dotenv_path)["HIRUNDO_API_KEY"] == "dummy"
+    assert any("older API key" in message for message in warnings)
+
+
+def test_setup_keeps_previous_host_when_api_key_cannot_be_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    previous_config = (
+        "HIRUNDO_API_HOST='https://old.example.com'\nHIRUNDO_API_KEY='old-secret'\n"
+    )
+    dotenv_path.write_text(previous_config)
+    _use_home_config(monkeypatch, dotenv_path)
+    monkeypatch.setattr("hirundo.cli.save_api_key_to_keyring", _keyring_unavailable)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "setup",
+            "--api-key",
+            "new-secret",
+            "--api-host",
+            "https://new.example.com",
+            "--key-storage",
+            "keyring",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "No usable operating-system keyring" in " ".join(result.output.split())
+    assert dotenv_path.read_text() == previous_config
+
+
+@pytest.mark.parametrize(
+    ("api_host", "expected_message"),
+    [
+        ("https://user:secret@example.com", "must not contain user credentials"),
+        ("https://example.com:not-a-port", "invalid port"),
+    ],
+)
+def test_change_remote_rejects_invalid_host_without_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    api_host: str,
+    expected_message: str,
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    _use_home_config(monkeypatch, dotenv_path)
+
+    result = CliRunner().invoke(app, ["change-remote", "--api-host", api_host])
+
+    assert result.exit_code == 2
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert expected_message in " ".join(result.output.split())
     assert not dotenv_path.exists()
 
 

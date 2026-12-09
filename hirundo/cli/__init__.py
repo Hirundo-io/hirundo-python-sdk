@@ -18,12 +18,14 @@ from hirundo._credentials import (
     load_api_key_from_keyring,
     normalize_api_host,
     save_api_key_to_keyring,
+    with_default_scheme,
 )
 from hirundo._env import API_HOST, EnvLocation
 from hirundo.cli._common import (
     docs,
     error,
     hirundo_epilog,
+    make_app,
     print_runs_table,
     success,
     validate_run_id,
@@ -39,16 +41,11 @@ _RUNS_PANEL = "Runs"
 _PIPELINES_PANEL = "Pipelines"
 _MODELS_PANEL = "Models"
 
-app = typer.Typer(
-    name="hirundo",
-    no_args_is_help=True,
-    rich_markup_mode="rich",
-    epilog=hirundo_epilog,
-    help=(
-        "Launch and monitor Hirundo data-quality, unlearning, and evaluation "
-        "runs. Run `hirundo setup` once to store your API key, then use the "
-        "eval, dataset-qa, unlearning, and llm command groups."
-    ),
+app = make_app(
+    "hirundo",
+    "Launch and monitor Hirundo data-quality, unlearning, and evaluation runs. "
+    "Run `hirundo setup` once to store your API key, then use the eval, "
+    "dataset-qa, unlearning, and llm command groups.",
 )
 
 app.add_typer(eval_app, name="eval", rich_help_panel=_PIPELINES_PANEL)
@@ -65,6 +62,8 @@ class RunType(str, Enum):
 
 
 class KeyStorage(str, Enum):
+    """Where to save the API key: keyring with file fallback, keyring, or file."""
+
     AUTO = "auto"
     KEYRING = "keyring"
     FILE = "file"
@@ -183,6 +182,17 @@ def _preferred_env_location() -> EnvLocation:
 def upsert_env(
     var_name: str, var_value: str, location: EnvLocation | None = None
 ) -> str:
+    """Add or replace a variable in the SDK's private configuration file.
+
+    Args:
+        var_name: Name of the environment variable to set.
+        var_value: Value to store.
+        location: File to update. Defaults to `.env` when it exists, otherwise
+            `~/.hirundo.conf`.
+
+    Returns:
+        The name of the `EnvLocation` that was updated.
+    """
     location = location or _preferred_env_location()
     _upsert_env(location.value, var_name, var_value)
     return location.name
@@ -236,16 +246,29 @@ _API_HOST_OPTION: TypeAlias = Annotated[
 
 
 def fix_api_host(api_host: str) -> str:
-    original_api_host = api_host
-    has_http_scheme = original_api_host.lower().startswith(("http://", "https://"))
-    if not has_http_scheme:
+    """Normalize an API server address, warning about the parts that were changed.
+
+    Args:
+        api_host: API server address entered by the user.
+
+    Returns:
+        The canonical HTTP or HTTPS origin of the API server.
+
+    Raises:
+        typer.BadParameter: The address is not a valid HTTP or HTTPS origin.
+    """
+    api_url = with_default_scheme(api_host)
+    try:
+        normalized_api_host = normalize_api_host(api_url)
+    except ValueError as validation_error:
+        raise typer.BadParameter(
+            str(validation_error), param_hint="'--api-host'"
+        ) from None
+    if api_url != api_host.strip():
         warn("API host must start with 'http://' or 'https://'. Added 'https://'.")
-    url = urlparse(
-        original_api_host if has_http_scheme else f"https://{original_api_host}"
-    )
-    if url.path not in {"", "/"}:
+    if urlparse(api_url).path not in {"", "/"}:
         warn("API host should not contain a path. Removing it.")
-    return normalize_api_host(original_api_host)
+    return normalized_api_host
 
 
 def _save_api_key_to_file(
@@ -317,11 +340,9 @@ def _save_api_key(
     _save_api_key_to_file(api_key, api_host, env_location)
 
 
-def _save_api_host(api_host: str, env_location: EnvLocation | None = None) -> str:
-    api_host = fix_api_host(api_host)
+def _save_api_host(api_host: str, env_location: EnvLocation | None = None) -> None:
     location = _location_label(upsert_env("HIRUNDO_API_HOST", api_host, env_location))
     success(f"API host saved to [bold]{location}[/bold].")
-    return api_host
 
 
 @app.command("set-api-key", epilog=hirundo_epilog, rich_help_panel=_CONFIG_PANEL)
@@ -343,7 +364,7 @@ def change_api_remote(api_host: _API_HOST_OPTION):
     """
     Change the API server address (same URL as the Hirundo web interface).
     """
-    _save_api_host(api_host)
+    _save_api_host(fix_api_host(api_host))
 
 
 @app.command("setup", epilog=hirundo_epilog, rich_help_panel=_CONFIG_PANEL)
@@ -357,9 +378,12 @@ def setup(
     """
     _validate_env_value("HIRUNDO_API_HOST", api_host)
     _validate_env_value("HIRUNDO_API_KEY", api_key)
+    normalized_api_host = fix_api_host(api_host)
     env_location = _preferred_env_location()
-    normalized_api_host = _save_api_host(api_host, env_location)
+    # Save the key first so a failed key save never pairs the new host with the
+    # previously saved key.
     _save_api_key(api_key, normalized_api_host, key_storage, env_location)
+    _save_api_host(normalized_api_host, env_location)
 
 
 @app.command("check-run", epilog=hirundo_epilog, rich_help_panel=_RUNS_PANEL)

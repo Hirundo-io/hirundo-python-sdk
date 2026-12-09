@@ -3,7 +3,6 @@ from urllib.parse import urlparse
 import keyring
 from keyring.backend import KeyringBackend
 from keyring.backends.chainer import ChainerBackend
-from keyring.errors import PasswordDeleteError
 
 KEYRING_SERVICE = "hirundo-python-sdk"
 _TRUSTED_BACKENDS = {
@@ -13,10 +12,26 @@ _TRUSTED_BACKENDS = {
     ("keyring.backends.libsecret", "Keyring"),
     ("keyring.backends.macOS", "Keyring"),
 }
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 class KeyringUnavailableError(RuntimeError):
     """Raised when the operating system has no usable credential store."""
+
+
+def with_default_scheme(api_host: str) -> str:
+    """Return an API server address with `https://` added when it has no scheme.
+
+    Args:
+        api_host: API server address, with or without an HTTP or HTTPS scheme.
+
+    Returns:
+        The address without surrounding whitespace, starting with a scheme.
+    """
+    candidate = api_host.strip()
+    if candidate.lower().startswith(("http://", "https://")):
+        return candidate
+    return f"https://{candidate}"
 
 
 def normalize_api_host(api_host: str) -> str:
@@ -26,12 +41,13 @@ def normalize_api_host(api_host: str) -> str:
         api_host: API server address to validate and normalize.
 
     Returns:
-        A canonical HTTP or HTTPS origin without a path, query, or fragment.
+        A canonical HTTP or HTTPS origin without a path, query, fragment, or
+        default port.
+
+    Raises:
+        ValueError: The address is not a valid HTTP or HTTPS origin.
     """
-    candidate = api_host.strip()
-    if not candidate.lower().startswith(("http://", "https://")):
-        candidate = f"https://{candidate}"
-    parsed = urlparse(candidate)
+    parsed = urlparse(with_default_scheme(api_host))
     if parsed.scheme not in {"http", "https"} or parsed.hostname is None:
         raise ValueError("API host must be a valid HTTP or HTTPS address.")
     if parsed.username is not None or parsed.password is not None:
@@ -42,11 +58,12 @@ def normalize_api_host(api_host: str) -> str:
         port = parsed.port
     except ValueError as error:
         raise ValueError("API host contains an invalid port.") from error
+    scheme = parsed.scheme.lower()
     hostname = parsed.hostname.lower()
     if ":" in hostname:
         hostname = f"[{hostname}]"
-    port_suffix = f":{port}" if port is not None else ""
-    return f"{parsed.scheme.lower()}://{hostname}{port_suffix}"
+    port_suffix = "" if port in {None, _DEFAULT_PORTS[scheme]} else f":{port}"
+    return f"{scheme}://{hostname}{port_suffix}"
 
 
 def _backend_is_trusted(backend: KeyringBackend) -> bool:
@@ -117,11 +134,15 @@ def delete_api_key_from_keyring(api_host: str) -> bool:
         True when a credential was deleted, or False when none was stored.
 
     Raises:
-        KeyringUnavailableError: The keyring cannot be checked for a credential.
+        KeyringUnavailableError: The keyring cannot confirm that no credential is
+            stored, or the stored credential cannot be deleted.
     """
     _require_keyring_backend()
+    account = normalize_api_host(api_host)
     try:
-        keyring.delete_password(KEYRING_SERVICE, normalize_api_host(api_host))
-    except PasswordDeleteError:
-        return False
+        if keyring.get_password(KEYRING_SERVICE, account) is None:
+            return False
+        keyring.delete_password(KEYRING_SERVICE, account)
+    except Exception as error:
+        raise KeyringUnavailableError from error
     return True
