@@ -22,6 +22,7 @@ from hirundo._credentials import (
 from hirundo._env import API_HOST, EnvLocation
 from hirundo.cli._common import (
     docs,
+    error,
     hirundo_epilog,
     print_runs_table,
     success,
@@ -262,7 +263,14 @@ def _save_api_key_to_file(
         saved_to = upsert_env("HIRUNDO_API_KEY", api_key, env_location)
     except Exception:
         if previous_api_key is not None:
-            save_api_key_to_keyring(api_host, previous_api_key)
+            try:
+                save_api_key_to_keyring(api_host, previous_api_key)
+            except KeyringUnavailableError:
+                error(
+                    "The previous API key was removed from the operating-system "
+                    "keyring and could not be restored. Run `hirundo set-api-key` "
+                    "again to save your API key."
+                )
         raise
     location = _location_label(saved_to)
     success(f"API key saved to [bold]{location}[/bold].")
