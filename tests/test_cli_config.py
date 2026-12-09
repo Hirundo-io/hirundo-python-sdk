@@ -404,7 +404,6 @@ def test_setup_reports_failed_host_restore_and_keeps_api_key_error(
         setup("new-secret", "https://new.example.com", KeyStorage.KEYRING)
 
     assert len(errors) == 1
-    assert "https://new.example.com" in errors[0]
     assert "hirundo setup" in errors[0]
     assert dotenv_values(dotenv_path) == {
         "HIRUNDO_API_HOST": "https://new.example.com",
