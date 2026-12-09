@@ -340,9 +340,26 @@ def _save_api_key(
     _save_api_key_to_file(api_key, api_host, env_location)
 
 
+def _report_api_host_saved(saved_to: str) -> None:
+    success(f"API host saved to [bold]{_location_label(saved_to)}[/bold].")
+
+
 def _save_api_host(api_host: str, env_location: EnvLocation | None = None) -> None:
-    location = _location_label(upsert_env("HIRUNDO_API_HOST", api_host, env_location))
-    success(f"API host saved to [bold]{location}[/bold].")
+    _report_api_host_saved(upsert_env("HIRUNDO_API_HOST", api_host, env_location))
+
+
+def _read_env_value(env_location: EnvLocation, var_name: str) -> str | None:
+    _, _, contents = _read_secure_config(env_location.value)
+    return dotenv_values(stream=StringIO(contents)).get(var_name)
+
+
+def _restore_env_value(
+    env_location: EnvLocation, var_name: str, previous_value: str | None
+) -> None:
+    if previous_value is None:
+        _remove_env_key(env_location.value, var_name)
+    else:
+        _upsert_env(env_location.value, var_name, previous_value)
 
 
 @app.command("set-api-key", epilog=hirundo_epilog, rich_help_panel=_CONFIG_PANEL)
@@ -380,10 +397,17 @@ def setup(
     _validate_env_value("HIRUNDO_API_KEY", api_key)
     normalized_api_host = fix_api_host(api_host)
     env_location = _preferred_env_location()
-    # Save the key first so a failed key save never pairs the new host with the
-    # previously saved key.
-    _save_api_key(api_key, normalized_api_host, key_storage, env_location)
-    _save_api_host(normalized_api_host, env_location)
+    # Save the host first, so a failed host write leaves the old setup untouched,
+    # and put the old host back if the key then cannot be saved, so the new host
+    # is never paired with the old key.
+    previous_api_host = _read_env_value(env_location, "HIRUNDO_API_HOST")
+    saved_to = upsert_env("HIRUNDO_API_HOST", normalized_api_host, env_location)
+    try:
+        _save_api_key(api_key, normalized_api_host, key_storage, env_location)
+    except Exception:
+        _restore_env_value(env_location, "HIRUNDO_API_HOST", previous_api_host)
+        raise
+    _report_api_host_saved(saved_to)
 
 
 @app.command("check-run", epilog=hirundo_epilog, rich_help_panel=_RUNS_PANEL)

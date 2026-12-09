@@ -12,23 +12,38 @@ from hirundo.unlearning_llm import LlmUnlearningCapabilities, LlmUnlearningRun
 def test_setup_uses_one_environment_location_for_both_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    save_api_host_mock = Mock(return_value="https://app.hirundo.io")
-    save_api_key_mock = Mock()
+    saved_values: list[tuple[str, str, EnvLocation | None]] = []
+    saved_keys: list[tuple[str, str, KeyStorage, EnvLocation | None]] = []
+
+    def upsert_env(
+        var_name: str, var_value: str, location: EnvLocation | None = None
+    ) -> str:
+        saved_values.append((var_name, var_value, location))
+        return EnvLocation.HOME.name
+
+    def save_api_key(
+        api_key: str,
+        api_host: str,
+        key_storage: KeyStorage,
+        env_location: EnvLocation | None = None,
+    ) -> None:
+        saved_keys.append((api_key, api_host, key_storage, env_location))
+
     monkeypatch.setattr("hirundo.cli._preferred_env_location", lambda: EnvLocation.HOME)
-    monkeypatch.setattr("hirundo.cli._save_api_host", save_api_host_mock)
-    monkeypatch.setattr("hirundo.cli._save_api_key", save_api_key_mock)
+    monkeypatch.setattr(
+        "hirundo.cli._read_env_value", lambda env_location, var_name: None
+    )
+    monkeypatch.setattr("hirundo.cli.upsert_env", upsert_env)
+    monkeypatch.setattr("hirundo.cli._save_api_key", save_api_key)
 
     setup("secret-key", "https://app.hirundo.io")
 
-    save_api_host_mock.assert_called_once_with(
-        "https://app.hirundo.io", EnvLocation.HOME
-    )
-    save_api_key_mock.assert_called_once_with(
-        "secret-key",
-        "https://app.hirundo.io",
-        KeyStorage.AUTO,
-        EnvLocation.HOME,
-    )
+    assert saved_values == [
+        ("HIRUNDO_API_HOST", "https://app.hirundo.io", EnvLocation.HOME)
+    ]
+    assert saved_keys == [
+        ("secret-key", "https://app.hirundo.io", KeyStorage.AUTO, EnvLocation.HOME)
+    ]
 
 
 def test_legacy_check_allows_dotted_external_run_id(

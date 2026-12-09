@@ -133,7 +133,7 @@ def test_setup_validates_api_key_before_writing_host(
 ) -> None:
     save_api_host_mock = Mock()
     save_api_key_mock = Mock()
-    monkeypatch.setattr("hirundo.cli._save_api_host", save_api_host_mock)
+    monkeypatch.setattr("hirundo.cli.upsert_env", save_api_host_mock)
     monkeypatch.setattr("hirundo.cli._save_api_key", save_api_key_mock)
 
     with pytest.raises(ValueError, match="must not contain"):
@@ -334,6 +334,68 @@ def test_setup_keeps_previous_host_when_api_key_cannot_be_saved(
 
     assert result.exit_code == 2
     assert "No usable operating-system keyring" in " ".join(result.output.split())
+    assert dotenv_path.read_text() == previous_config
+
+
+def test_setup_removes_new_host_when_api_key_cannot_be_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    dotenv_path.write_text("HIRUNDO_API_KEY='old-secret'\n")
+    _use_home_config(monkeypatch, dotenv_path)
+    monkeypatch.setattr("hirundo.cli.save_api_key_to_keyring", _keyring_unavailable)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "setup",
+            "--api-key",
+            "new-secret",
+            "--api-host",
+            "https://new.example.com",
+            "--key-storage",
+            "keyring",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert dotenv_values(dotenv_path) == {"HIRUNDO_API_KEY": "old-secret"}
+
+
+def test_setup_keeps_previous_key_when_api_host_cannot_be_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    previous_config = (
+        "HIRUNDO_API_HOST='https://old.example.com'\nHIRUNDO_API_KEY='old-secret'\n"
+    )
+    dotenv_path.write_text(previous_config)
+    (tmp_path / "..hirundo.conf.hirundo.lock").touch()
+    _use_home_config(monkeypatch, dotenv_path)
+    saved_keys: list[str] = []
+
+    def save_api_key_to_keyring(api_host: str, api_key: str) -> str:
+        saved_keys.append(api_key)
+        return "TestKeyring"
+
+    monkeypatch.setattr("hirundo.cli.save_api_key_to_keyring", save_api_key_to_keyring)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "setup",
+            "--api-key",
+            "new-secret",
+            "--api-host",
+            "https://new.example.com",
+            "--key-storage",
+            "keyring",
+        ],
+    )
+
+    assert isinstance(result.exception, RuntimeError)
+    assert "already being updated" in str(result.exception)
+    assert saved_keys == []
     assert dotenv_path.read_text() == previous_config
 
 
