@@ -117,9 +117,10 @@ def delete_api_key_from_keyring(api_host: str) -> bool:
         True when a credential was deleted, otherwise False.
     """
     try:
-        backend = keyring.get_keyring()
-        if backend.priority <= 0:
-            return False
+        _require_keyring_backend()
+    except KeyringUnavailableError:
+        return False
+    try:
         keyring.delete_password(KEYRING_SERVICE, normalize_api_host(api_host))
     except PasswordDeleteError:
         return False

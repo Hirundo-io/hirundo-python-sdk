@@ -188,6 +188,23 @@ def test_save_api_key_auto_falls_back_to_private_file(
     assert stat.S_IMODE(dotenv_path.stat().st_mode) == 0o600
 
 
+def test_save_api_key_auto_falls_back_when_keyring_discovery_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    location = EnvLocation.HOME
+
+    def fail_discovery() -> None:
+        raise RuntimeError("discovery failed")
+
+    monkeypatch.setattr(location, "_value_", dotenv_path)
+    monkeypatch.setattr("hirundo._credentials.keyring.get_keyring", fail_discovery)
+
+    _save_api_key("secret", "https://api.hirundo.io", KeyStorage.AUTO, location)
+
+    assert dotenv_values(dotenv_path)["HIRUNDO_API_KEY"] == "secret"
+
+
 def test_save_api_key_explicit_file_removes_stale_keyring_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
