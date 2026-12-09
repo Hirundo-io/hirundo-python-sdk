@@ -2,7 +2,7 @@ from typing import Annotated
 
 import typer
 
-from hirundo._cli_common import (
+from hirundo.cli._common import (
     ArchivedOption,
     WaitOption,
     check_run_and_print,

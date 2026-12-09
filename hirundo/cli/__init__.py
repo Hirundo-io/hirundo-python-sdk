@@ -12,14 +12,6 @@ from urllib.parse import urlparse
 import typer
 from dotenv import dotenv_values, set_key, unset_key
 
-from hirundo._cli_common import (
-    docs,
-    hirundo_epilog,
-    print_runs_table,
-    success,
-    validate_run_id,
-    warn,
-)
 from hirundo._credentials import (
     KeyringUnavailableError,
     delete_api_key_from_keyring,
@@ -27,10 +19,18 @@ from hirundo._credentials import (
     save_api_key_to_keyring,
 )
 from hirundo._env import API_HOST, EnvLocation
-from hirundo.cli_dataset_qa import dataset_qa_app
-from hirundo.cli_eval import eval_app
-from hirundo.cli_llm import llm_app
-from hirundo.cli_unlearning import unlearning_app
+from hirundo.cli._common import (
+    docs,
+    hirundo_epilog,
+    print_runs_table,
+    success,
+    validate_run_id,
+    warn,
+)
+from hirundo.cli.dataset_qa import dataset_qa_app
+from hirundo.cli.eval import eval_app
+from hirundo.cli.llm import llm_app
+from hirundo.cli.unlearning import unlearning_app
 
 _CONFIG_PANEL = "Configuration"
 _RUNS_PANEL = "Runs"
@@ -429,6 +429,3 @@ def list_runs(
 
 
 typer_click_object = typer.main.get_command(app)
-
-if __name__ == "__main__":
-    app()

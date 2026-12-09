@@ -4,7 +4,7 @@ import pytest
 import typer
 from hirundo._env import EnvLocation
 from hirundo.cli import KeyStorage, RunType, check_run, setup
-from hirundo.cli_unlearning import unlearning_run
+from hirundo.cli.unlearning import unlearning_run
 
 
 def test_setup_uses_one_environment_location_for_both_values() -> None:

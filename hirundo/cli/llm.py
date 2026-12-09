@@ -2,8 +2,8 @@ from typing import Annotated
 
 import typer
 
-from hirundo._cli_common import hirundo_epilog, make_app, print_runs_table
 from hirundo._llm_sources import HuggingFaceTransformersModelOutput, LlmSourcesOutput
+from hirundo.cli._common import hirundo_epilog, make_app, print_runs_table
 
 llm_app = make_app("llm", "List the LLMs available for unlearning and evaluation.")
 

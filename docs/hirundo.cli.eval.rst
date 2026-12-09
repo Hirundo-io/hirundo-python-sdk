@@ -1,10 +1,10 @@
 .. meta::
    :http-equiv=Content-Security-Policy: default-src 'self', frame-ancestors 'none'
 
-hirundo.cli_llm module
-======================
+hirundo.cli.eval module
+=======================
 
-.. automodule:: hirundo.cli_llm
+.. automodule:: hirundo.cli.eval
    :members:
    :undoc-members:
    :show-inheritance:

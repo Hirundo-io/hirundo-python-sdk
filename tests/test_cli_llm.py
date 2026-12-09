@@ -44,7 +44,7 @@ def test_llm_list_prints_each_model() -> None:
         patch("hirundo.unlearning_llm.LlmModel.list", return_value=llm_models) as (
             list_mock
         ),
-        patch("hirundo._cli_common.console", Console(width=200)),
+        patch("hirundo.cli._common.console", Console(width=200)),
     ):
         result = CliRunner().invoke(app, ["llm", "list"])
 

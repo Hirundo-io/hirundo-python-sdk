@@ -1,9 +1,9 @@
 from unittest.mock import MagicMock, patch
 
-import hirundo._cli_common as cli_common  # noqa: E402
+import hirundo.cli._common as cli_common  # noqa: E402
 import pytest
 import typer
-from hirundo._cli_common import (
+from hirundo.cli._common import (
     require_exactly_one,
     validate_run_id,
     wait_or_notify,
