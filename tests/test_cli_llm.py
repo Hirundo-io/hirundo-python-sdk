@@ -1,4 +1,3 @@
-import datetime
 from unittest.mock import Mock
 
 import pytest
@@ -8,10 +7,8 @@ from hirundo._llm_sources import (
 )
 from hirundo.cli import app
 from hirundo.unlearning_llm import LlmModel, LlmModelOut
-from rich.console import Console
+from tests.cli_test_helpers import CREATED_AT, use_wide_console
 from typer.testing import CliRunner
-
-_CREATED_AT = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
 
 
 def _llm_model(
@@ -24,8 +21,8 @@ def _llm_model(
         organization_id=7,
         creator_id=3,
         creator_name="Test User",
-        created_at=_CREATED_AT,
-        updated_at=_CREATED_AT,
+        created_at=CREATED_AT,
+        updated_at=CREATED_AT,
         model_name=model_name,
         model_source=model_source,
     )
@@ -43,7 +40,7 @@ def test_llm_list_prints_each_model(monkeypatch: pytest.MonkeyPatch) -> None:
 
     list_mock = Mock(return_value=llm_models)
     monkeypatch.setattr(LlmModel, "list", list_mock)
-    monkeypatch.setattr("hirundo.cli._common.console", Console(width=200))
+    use_wide_console(monkeypatch)
 
     result = CliRunner().invoke(app, ["llm", "list"])
 
@@ -58,7 +55,7 @@ def test_llm_list_prints_each_model(monkeypatch: pytest.MonkeyPatch) -> None:
         "disk-llm",
         "local_transformers",
         "/models/x",
-        _CREATED_AT.isoformat(),
+        CREATED_AT.isoformat(),
     ):
         assert expected_text in result.output
 

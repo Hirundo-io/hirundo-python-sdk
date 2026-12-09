@@ -7,6 +7,7 @@ from typing import Annotated, Any, TypeAlias
 import typer
 from rich import box
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 _RUN_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
@@ -43,7 +44,9 @@ def error(message: str) -> None:
 
 ArchivedOption: TypeAlias = Annotated[
     bool,
-    typer.Option("--archived/--no-archived", help="Include archived runs."),
+    typer.Option(
+        "--archived/--no-archived", help="Show archived runs instead of active ones."
+    ),
 ]
 
 WaitOption: TypeAlias = Annotated[
@@ -55,12 +58,24 @@ WaitOption: TypeAlias = Annotated[
 
 
 def make_app(name: str, help_text: str) -> typer.Typer:
+    """Create a Typer app with the shared Hirundo CLI settings.
+
+    Local variables are never shown in tracebacks, since they can hold API keys.
+
+    Args:
+        name: Command name of the app.
+        help_text: Help text shown for the app.
+
+    Returns:
+        The configured Typer app.
+    """
     return typer.Typer(
         name=name,
         no_args_is_help=True,
         rich_markup_mode="rich",
         epilog=hirundo_epilog,
         help=help_text,
+        pretty_exceptions_show_locals=False,
     )
 
 
@@ -74,12 +89,17 @@ def validate_run_id(run_id: str) -> str:
     return run_id
 
 
+def enum_values(enum_cls: type[Enum]) -> str:
+    """Return an enum's values as a comma-separated list for messages."""
+    return ", ".join(member.value for member in enum_cls)
+
+
 def validate_enum(value: str, enum_cls: type[Enum], label: str) -> Any:
+    """Return the enum member for a case-insensitive value, or exit with an error."""
     try:
         return enum_cls(value.upper())
     except ValueError:
-        valid = ", ".join(member.value for member in enum_cls)
-        error(f"Invalid {label} '{value}'. Valid options: {valid}.")
+        error(f"Invalid {label} '{value}'. Valid options: {enum_values(enum_cls)}.")
         raise typer.Exit(code=1) from None
 
 
@@ -97,7 +117,7 @@ def report_run_started(label: str, run_id: str) -> None:
     success(f"{label} run started — Run ID: [bold]{run_id}[/bold]")
 
 
-def _report_results(results: Any) -> Any:
+def report_results(results: Any) -> Any:
     if results is not None and hasattr(results, "cached_zip_path"):
         success(f"Run results saved to [bold]{results.cached_zip_path}[/bold]")
     return results
@@ -106,17 +126,18 @@ def _report_results(results: Any) -> Any:
 def wait_or_notify(
     run_id: str, check_fn: Callable[[str], Any], cmd_name: str, wait: bool
 ) -> Any:
+    """Wait for a run and report its results, or explain how to check it later."""
     if not wait:
         info(
             f"Use [bold]hirundo {cmd_name} check[/bold] [italic]<run_id>[/italic] "
             "to monitor progress."
         )
         return None
-    return _report_results(check_fn(run_id))
+    return report_results(check_fn(run_id))
 
 
 def check_run_and_print(run_id: str, check_fn: Callable[[str], Any]) -> None:
-    _report_results(check_fn(validate_run_id(run_id)))
+    report_results(check_fn(validate_run_id(run_id)))
 
 
 def print_runs_table(
@@ -134,5 +155,5 @@ def print_runs_table(
     for col in columns:
         table.add_column(col, overflow="fold")
     for row in rows:
-        table.add_row(*row)
+        table.add_row(*(None if cell is None else escape(cell) for cell in row))
     console.print(table)
