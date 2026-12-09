@@ -15,6 +15,7 @@ from dotenv import dotenv_values, set_key, unset_key
 from hirundo._credentials import (
     KeyringUnavailableError,
     delete_api_key_from_keyring,
+    load_api_key_from_keyring,
     normalize_api_host,
     save_api_key_to_keyring,
 )
@@ -247,9 +248,19 @@ def fix_api_host(api_host: str) -> str:
 
 
 def _save_api_key_to_file(
-    api_key: str, env_location: EnvLocation | None = None
+    api_key: str, api_host: str, env_location: EnvLocation | None = None
 ) -> None:
-    location = _location_label(upsert_env("HIRUNDO_API_KEY", api_key, env_location))
+    # A keyring key takes precedence over the file, so it must be removed before
+    # the file key is reported as active, and restored if the file write fails.
+    previous_api_key = load_api_key_from_keyring(api_host)
+    delete_api_key_from_keyring(api_host)
+    try:
+        saved_to = upsert_env("HIRUNDO_API_KEY", api_key, env_location)
+    except Exception:
+        if previous_api_key is not None:
+            save_api_key_to_keyring(api_host, previous_api_key)
+        raise
+    location = _location_label(saved_to)
     success(f"API key saved to [bold]{location}[/bold].")
     warn(f"Keep [bold]{location}[/bold] private; it contains your secret API key.")
 
@@ -284,10 +295,7 @@ def _save_api_key(
             )
             return
 
-    if key_storage is KeyStorage.FILE:
-        # Cleanup must succeed before reporting that the new file key is active.
-        delete_api_key_from_keyring(api_host)
-    _save_api_key_to_file(api_key, env_location)
+    _save_api_key_to_file(api_key, api_host, env_location)
 
 
 def _save_api_host(api_host: str, env_location: EnvLocation | None = None) -> str:
