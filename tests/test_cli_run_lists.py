@@ -3,9 +3,8 @@ from hirundo import RunStatus
 from hirundo.cli import app
 from hirundo.dataset_qa import DataQARunOut, QADataset
 from hirundo.unlearning_llm import LlmUnlearningRun, OutputUnlearningLlmRun
-from typer.testing import CliRunner
-
 from tests.cli_test_helpers import CREATED_AT, use_wide_console
+from typer.testing import CliRunner
 
 
 def test_dataset_qa_list_prints_each_run(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -32,7 +31,12 @@ def test_dataset_qa_list_prints_each_run(monkeypatch: pytest.MonkeyPatch) -> Non
 
     assert result.exit_code == 0, result.output
     assert archived_arguments == [False]
-    for expected_text in ("Dataset [v2]", "qa-run-1", "SUCCESS", CREATED_AT.isoformat()):
+    for expected_text in (
+        "Dataset [v2]",
+        "qa-run-1",
+        "SUCCESS",
+        CREATED_AT.isoformat(),
+    ):
         assert expected_text in result.output
 
 
