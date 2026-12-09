@@ -1,4 +1,4 @@
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import pytest
 from hirundo._credentials import (
@@ -16,34 +16,34 @@ PlaintextBackend = type("PlaintextKeyring", (), {"priority": 5})
 PlaintextBackend.__module__ = "keyrings.alt.file"
 
 
-def test_load_api_key_from_keyring() -> None:
+def test_load_api_key_from_keyring(monkeypatch: pytest.MonkeyPatch) -> None:
     backend = TrustedBackend()
-    with (
-        patch("hirundo._credentials.keyring.get_keyring", return_value=backend),
-        patch(
-            "hirundo._credentials.keyring.get_password",
-            return_value="secret",
-        ) as get_password_mock,
-    ):
-        api_key = load_api_key_from_keyring("https://api.hirundo.io")
+    get_password_mock = Mock(return_value="secret")
+    monkeypatch.setattr("hirundo._credentials.keyring.get_keyring", lambda: backend)
+    monkeypatch.setattr("hirundo._credentials.keyring.get_password", get_password_mock)
+
+    api_key = load_api_key_from_keyring("https://api.hirundo.io")
 
     assert api_key == "secret"
     get_password_mock.assert_called_once_with(KEYRING_SERVICE, "https://api.hirundo.io")
 
 
-def test_load_api_key_returns_none_without_usable_backend() -> None:
+def test_load_api_key_returns_none_without_usable_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     backend = Mock(priority=0)
-    with patch("hirundo._credentials.keyring.get_keyring", return_value=backend):
-        assert load_api_key_from_keyring("https://api.hirundo.io") is None
+    monkeypatch.setattr("hirundo._credentials.keyring.get_keyring", lambda: backend)
+
+    assert load_api_key_from_keyring("https://api.hirundo.io") is None
 
 
-def test_save_api_key_to_keyring() -> None:
+def test_save_api_key_to_keyring(monkeypatch: pytest.MonkeyPatch) -> None:
     backend = TrustedBackend()
-    with (
-        patch("hirundo._credentials.keyring.get_keyring", return_value=backend),
-        patch("hirundo._credentials.keyring.set_password") as set_password_mock,
-    ):
-        backend_name = save_api_key_to_keyring("https://api.hirundo.io", "secret")
+    set_password_mock = Mock()
+    monkeypatch.setattr("hirundo._credentials.keyring.get_keyring", lambda: backend)
+    monkeypatch.setattr("hirundo._credentials.keyring.set_password", set_password_mock)
+
+    backend_name = save_api_key_to_keyring("https://api.hirundo.io", "secret")
 
     assert backend_name == "Keyring"
     set_password_mock.assert_called_once_with(
@@ -51,27 +51,35 @@ def test_save_api_key_to_keyring() -> None:
     )
 
 
-def test_save_api_key_fails_without_usable_backend() -> None:
+def test_save_api_key_fails_without_usable_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     backend = Mock(priority=0)
-    with patch("hirundo._credentials.keyring.get_keyring", return_value=backend):
-        with pytest.raises(KeyringUnavailableError):
-            save_api_key_to_keyring("https://api.hirundo.io", "secret")
+    monkeypatch.setattr("hirundo._credentials.keyring.get_keyring", lambda: backend)
+
+    with pytest.raises(KeyringUnavailableError):
+        save_api_key_to_keyring("https://api.hirundo.io", "secret")
 
 
-def test_positive_priority_plaintext_backend_is_rejected() -> None:
+def test_positive_priority_plaintext_backend_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     backend = PlaintextBackend()
-    with patch("hirundo._credentials.keyring.get_keyring", return_value=backend):
-        with pytest.raises(KeyringUnavailableError):
-            save_api_key_to_keyring("https://api.hirundo.io", "secret")
+    monkeypatch.setattr("hirundo._credentials.keyring.get_keyring", lambda: backend)
+
+    with pytest.raises(KeyringUnavailableError):
+        save_api_key_to_keyring("https://api.hirundo.io", "secret")
 
 
-def test_api_host_is_canonicalized_for_keyring_account() -> None:
+def test_api_host_is_canonicalized_for_keyring_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     backend = TrustedBackend()
-    with (
-        patch("hirundo._credentials.keyring.get_keyring", return_value=backend),
-        patch("hirundo._credentials.keyring.set_password") as set_password_mock,
-    ):
-        save_api_key_to_keyring("HTTPS://API.HIRUNDO.IO/path/", "secret")
+    set_password_mock = Mock()
+    monkeypatch.setattr("hirundo._credentials.keyring.get_keyring", lambda: backend)
+    monkeypatch.setattr("hirundo._credentials.keyring.set_password", set_password_mock)
+
+    save_api_key_to_keyring("HTTPS://API.HIRUNDO.IO/path/", "secret")
 
     set_password_mock.assert_called_once_with(
         KEYRING_SERVICE, "https://api.hirundo.io", "secret"
@@ -91,25 +99,26 @@ def test_api_host_rejects_credential_bearing_components(api_host: str) -> None:
         normalize_api_host(api_host)
 
 
-def test_delete_api_key_from_keyring() -> None:
+def test_delete_api_key_from_keyring(monkeypatch: pytest.MonkeyPatch) -> None:
     backend = TrustedBackend()
-    with (
-        patch("hirundo._credentials.keyring.get_keyring", return_value=backend),
-        patch("hirundo._credentials.keyring.delete_password") as delete_mock,
-    ):
-        assert delete_api_key_from_keyring("https://api.hirundo.io/") is True
+    delete_mock = Mock()
+    monkeypatch.setattr("hirundo._credentials.keyring.get_keyring", lambda: backend)
+    monkeypatch.setattr("hirundo._credentials.keyring.delete_password", delete_mock)
+
+    assert delete_api_key_from_keyring("https://api.hirundo.io/") is True
 
     delete_mock.assert_called_once_with(KEYRING_SERVICE, "https://api.hirundo.io")
 
 
-def test_delete_keyring_preserves_backend_failure() -> None:
+def test_delete_keyring_preserves_backend_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     backend = TrustedBackend()
-    with (
-        patch("hirundo._credentials.keyring.get_keyring", return_value=backend),
-        patch(
-            "hirundo._credentials.keyring.delete_password",
-            side_effect=RuntimeError("backend failed"),
-        ),
-        pytest.raises(RuntimeError, match="backend failed"),
-    ):
+    monkeypatch.setattr("hirundo._credentials.keyring.get_keyring", lambda: backend)
+    monkeypatch.setattr(
+        "hirundo._credentials.keyring.delete_password",
+        Mock(side_effect=RuntimeError("backend failed")),
+    )
+
+    with pytest.raises(RuntimeError, match="backend failed"):
         delete_api_key_from_keyring("https://api.hirundo.io")

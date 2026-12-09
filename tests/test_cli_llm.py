@@ -1,12 +1,13 @@
 import datetime
-from unittest.mock import patch
+from unittest.mock import Mock
 
+import pytest
 from hirundo._llm_sources import (
     HuggingFaceTransformersModelOutput,
     LocalTransformersModel,
 )
 from hirundo.cli import app
-from hirundo.unlearning_llm import LlmModelOut
+from hirundo.unlearning_llm import LlmModel, LlmModelOut
 from rich.console import Console
 from typer.testing import CliRunner
 
@@ -30,7 +31,7 @@ def _llm_model(
     )
 
 
-def test_llm_list_prints_each_model() -> None:
+def test_llm_list_prints_each_model(monkeypatch: pytest.MonkeyPatch) -> None:
     llm_models = [
         _llm_model(
             11,
@@ -40,13 +41,11 @@ def test_llm_list_prints_each_model() -> None:
         _llm_model(12, "disk-llm", LocalTransformersModel(local_path="/models/x")),
     ]
 
-    with (
-        patch("hirundo.unlearning_llm.LlmModel.list", return_value=llm_models) as (
-            list_mock
-        ),
-        patch("hirundo.cli._common.console", Console(width=200)),
-    ):
-        result = CliRunner().invoke(app, ["llm", "list"])
+    list_mock = Mock(return_value=llm_models)
+    monkeypatch.setattr(LlmModel, "list", list_mock)
+    monkeypatch.setattr("hirundo.cli._common.console", Console(width=200))
+
+    result = CliRunner().invoke(app, ["llm", "list"])
 
     assert result.exit_code == 0, result.output
     list_mock.assert_called_once_with(organization_id=None)
@@ -64,9 +63,11 @@ def test_llm_list_prints_each_model() -> None:
         assert expected_text in result.output
 
 
-def test_llm_list_filters_by_organization() -> None:
-    with patch("hirundo.unlearning_llm.LlmModel.list", return_value=[]) as list_mock:
-        result = CliRunner().invoke(app, ["llm", "list", "--organization-id", "7"])
+def test_llm_list_filters_by_organization(monkeypatch: pytest.MonkeyPatch) -> None:
+    list_mock = Mock(return_value=[])
+    monkeypatch.setattr(LlmModel, "list", list_mock)
+
+    result = CliRunner().invoke(app, ["llm", "list", "--organization-id", "7"])
 
     assert result.exit_code == 0, result.output
     list_mock.assert_called_once_with(organization_id=7)

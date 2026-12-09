@@ -1,6 +1,6 @@
 import stat
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock
 
 import pytest
 import typer
@@ -113,23 +113,26 @@ def test_upsert_env_rejects_unsafe_api_key_characters(
     assert not dotenv_path.exists()
 
 
-def test_set_api_key_masks_interactive_input() -> None:
-    runner = CliRunner()
+def test_set_api_key_masks_interactive_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    save_api_key_mock = Mock()
+    monkeypatch.setattr("hirundo.cli._save_api_key", save_api_key_mock)
 
-    with patch("hirundo.cli._save_api_key") as save_api_key_mock:
-        result = runner.invoke(app, ["set-api-key"], input="secret-value\n")
+    result = CliRunner().invoke(app, ["set-api-key"], input="secret-value\n")
 
     assert result.exit_code == 0
     assert "secret-value" not in result.output
     save_api_key_mock.assert_called_once_with("secret-value", API_HOST, KeyStorage.AUTO)
 
 
-def test_setup_validates_api_key_before_writing_host() -> None:
-    with (
-        patch("hirundo.cli._save_api_host") as save_api_host_mock,
-        patch("hirundo.cli._save_api_key") as save_api_key_mock,
-        pytest.raises(ValueError, match="must not contain"),
-    ):
+def test_setup_validates_api_key_before_writing_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save_api_host_mock = Mock()
+    save_api_key_mock = Mock()
+    monkeypatch.setattr("hirundo.cli._save_api_host", save_api_host_mock)
+    monkeypatch.setattr("hirundo.cli._save_api_key", save_api_key_mock)
+
+    with pytest.raises(ValueError, match="must not contain"):
         setup("bad\nkey", "https://api.hirundo.io")
 
     save_api_host_mock.assert_not_called()
@@ -137,108 +140,108 @@ def test_setup_validates_api_key_before_writing_host() -> None:
 
 
 def test_save_api_key_prefers_keyring_and_removes_plaintext_key(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dotenv_path = tmp_path / ".env"
     dotenv_path.write_text("HIRUNDO_API_KEY='old-secret'\nOTHER_SETTING='preserved'\n")
     location = EnvLocation.DOTENV
+    save_to_keyring_mock = Mock(return_value="TestKeyring")
+    monkeypatch.setattr(location, "_value_", str(dotenv_path))
+    monkeypatch.setattr("hirundo.cli.save_api_key_to_keyring", save_to_keyring_mock)
 
-    with (
-        patch.object(location, "_value_", str(dotenv_path)),
-        patch(
-            "hirundo.cli.save_api_key_to_keyring",
-            return_value="TestKeyring",
-        ) as save_to_keyring_mock,
-    ):
-        _save_api_key(
-            "new-secret",
-            "https://api.hirundo.io",
-            KeyStorage.AUTO,
-            location,
-        )
+    _save_api_key(
+        "new-secret",
+        "https://api.hirundo.io",
+        KeyStorage.AUTO,
+        location,
+    )
 
     save_to_keyring_mock.assert_called_once_with("https://api.hirundo.io", "new-secret")
     assert dotenv_values(dotenv_path) == {"OTHER_SETTING": "preserved"}
     assert stat.S_IMODE(dotenv_path.stat().st_mode) == 0o600
 
 
-def test_save_api_key_auto_falls_back_to_private_file(tmp_path: Path) -> None:
+def _keyring_unavailable(api_host: str, api_key: str) -> str:
+    raise KeyringUnavailableError
+
+
+def test_save_api_key_auto_falls_back_to_private_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     dotenv_path = tmp_path / ".hirundo.conf"
     location = EnvLocation.HOME
+    monkeypatch.setattr(location, "_value_", dotenv_path)
+    monkeypatch.setattr("hirundo.cli.load_api_key_from_keyring", lambda api_host: None)
+    monkeypatch.setattr(
+        "hirundo.cli.delete_api_key_from_keyring", lambda api_host: False
+    )
+    monkeypatch.setattr("hirundo.cli.save_api_key_to_keyring", _keyring_unavailable)
 
-    with (
-        patch.object(location, "_value_", dotenv_path),
-        patch("hirundo.cli.load_api_key_from_keyring", return_value=None),
-        patch("hirundo.cli.delete_api_key_from_keyring", return_value=False),
-        patch(
-            "hirundo.cli.save_api_key_to_keyring",
-            side_effect=KeyringUnavailableError,
-        ),
-    ):
-        _save_api_key(
-            "secret",
-            "https://api.hirundo.io",
-            KeyStorage.AUTO,
-            location,
-        )
+    _save_api_key(
+        "secret",
+        "https://api.hirundo.io",
+        KeyStorage.AUTO,
+        location,
+    )
 
     assert dotenv_values(dotenv_path)["HIRUNDO_API_KEY"] == "secret"
     assert stat.S_IMODE(dotenv_path.stat().st_mode) == 0o600
 
 
 def test_save_api_key_explicit_file_removes_stale_keyring_value(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dotenv_path = tmp_path / ".hirundo.conf"
     location = EnvLocation.HOME
+    save_to_keyring_mock = Mock()
+    delete_keyring_mock = Mock()
+    monkeypatch.setattr(location, "_value_", dotenv_path)
+    monkeypatch.setattr(
+        "hirundo.cli.load_api_key_from_keyring", lambda api_host: "old-secret"
+    )
+    monkeypatch.setattr("hirundo.cli.save_api_key_to_keyring", save_to_keyring_mock)
+    monkeypatch.setattr("hirundo.cli.delete_api_key_from_keyring", delete_keyring_mock)
 
-    with (
-        patch.object(location, "_value_", dotenv_path),
-        patch("hirundo.cli.load_api_key_from_keyring", return_value="old-secret"),
-        patch("hirundo.cli.save_api_key_to_keyring") as save_to_keyring_mock,
-        patch("hirundo.cli.delete_api_key_from_keyring") as delete_keyring_mock,
-    ):
-        _save_api_key(
-            "secret",
-            "https://api.hirundo.io",
-            KeyStorage.FILE,
-            location,
-        )
+    _save_api_key(
+        "secret",
+        "https://api.hirundo.io",
+        KeyStorage.FILE,
+        location,
+    )
 
     save_to_keyring_mock.assert_not_called()
     delete_keyring_mock.assert_called_once_with("https://api.hirundo.io")
     assert dotenv_values(dotenv_path)["HIRUNDO_API_KEY"] == "secret"
 
 
-def test_save_api_key_explicit_keyring_fails_closed() -> None:
-    with patch(
-        "hirundo.cli.save_api_key_to_keyring",
-        side_effect=KeyringUnavailableError,
+def test_save_api_key_explicit_keyring_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("hirundo.cli.save_api_key_to_keyring", _keyring_unavailable)
+
+    with pytest.raises(
+        typer.BadParameter,
+        match="No usable operating-system keyring is available",
     ):
-        with pytest.raises(
-            typer.BadParameter,
-            match="No usable operating-system keyring is available",
-        ):
-            _save_api_key(
-                "secret",
-                "https://api.hirundo.io",
-                KeyStorage.KEYRING,
-            )
+        _save_api_key(
+            "secret",
+            "https://api.hirundo.io",
+            KeyStorage.KEYRING,
+        )
 
 
 def test_explicit_file_storage_does_not_write_when_keyring_cleanup_fails(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dotenv_path = tmp_path / ".hirundo.conf"
     location = EnvLocation.HOME
-    with (
-        patch.object(location, "_value_", dotenv_path),
-        patch(
-            "hirundo.cli.delete_api_key_from_keyring",
-            side_effect=RuntimeError("backend failed"),
-        ),
-        pytest.raises(RuntimeError, match="backend failed"),
-    ):
+    monkeypatch.setattr(location, "_value_", dotenv_path)
+    monkeypatch.setattr(
+        "hirundo.cli.delete_api_key_from_keyring",
+        Mock(side_effect=RuntimeError("backend failed")),
+    )
+
+    with pytest.raises(RuntimeError, match="backend failed"):
         _save_api_key("new-secret", "https://api.hirundo.io", KeyStorage.FILE, location)
     assert not dotenv_path.exists()
 
@@ -250,15 +253,12 @@ def test_save_api_key_auto_fallback_removes_stale_keyring_value(
     location = EnvLocation.HOME
     keyring_entries = {"https://api.hirundo.io": "old-secret"}
 
-    def save_to_keyring(api_host: str, api_key: str) -> str:
-        raise KeyringUnavailableError
-
     def delete_from_keyring(api_host: str) -> bool:
         return keyring_entries.pop(api_host, None) is not None
 
     monkeypatch.setattr(location, "_value_", dotenv_path)
     monkeypatch.setattr("hirundo.cli.load_api_key_from_keyring", keyring_entries.get)
-    monkeypatch.setattr("hirundo.cli.save_api_key_to_keyring", save_to_keyring)
+    monkeypatch.setattr("hirundo.cli.save_api_key_to_keyring", _keyring_unavailable)
     monkeypatch.setattr("hirundo.cli.delete_api_key_from_keyring", delete_from_keyring)
 
     _save_api_key("new-secret", "https://api.hirundo.io", KeyStorage.AUTO, location)

@@ -1,6 +1,6 @@
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock
 
-import hirundo.cli._common as cli_common  # noqa: E402
+import hirundo.cli._common as cli_common
 import pytest
 import typer
 from hirundo.cli._common import (
@@ -8,6 +8,13 @@ from hirundo.cli._common import (
     validate_run_id,
     wait_or_notify,
 )
+
+
+@pytest.fixture
+def console_print(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    print_mock = Mock()
+    monkeypatch.setattr(cli_common.console, "print", print_mock)
+    return print_mock
 
 
 class TestRequireExactlyOne:
@@ -26,13 +33,10 @@ class TestRequireExactlyOne:
             require_exactly_one(*options)
         assert exc.value.exit_code == 1
 
-    def test_error_message_lists_option_names(self):
-        with (
-            patch.object(cli_common.console, "print") as mock_print,
-            pytest.raises(typer.Exit),
-        ):
+    def test_error_message_lists_option_names(self, console_print: Mock):
+        with pytest.raises(typer.Exit):
             require_exactly_one(("--a", None), ("--b", None))
-        output = mock_print.call_args[0][0]
+        output = console_print.call_args[0][0]
         assert "--a or --b" in output
 
 
@@ -48,13 +52,10 @@ class TestValidateRunId:
             validate_run_id(bad_id)
         assert exc.value.exit_code == 1
 
-    def test_invalid_id_prints_message(self, bad_id="bad id"):
-        with (
-            patch.object(cli_common.console, "print") as mock_print,
-            pytest.raises(typer.Exit),
-        ):
+    def test_invalid_id_prints_message(self, console_print: Mock, bad_id="bad id"):
+        with pytest.raises(typer.Exit):
             validate_run_id(bad_id)
-        output = mock_print.call_args[0][0]
+        output = console_print.call_args[0][0]
         assert "bad id" in output
         assert "may only contain" in output
 
@@ -67,27 +68,24 @@ class TestWaitOrNotify:
         assert wait_or_notify("run-1", check_fn, "dataset-qa", wait=True) is result
         check_fn.assert_called_once_with("run-1")
 
-    def test_wait_true_prints_results_path_when_present(self):
+    def test_wait_true_prints_results_path_when_present(self, console_print: Mock):
         result = MagicMock(cached_zip_path="cache/run-1.zip")
         check_fn = MagicMock(return_value=result)
-        with patch.object(cli_common.console, "print") as mock_print:
-            wait_or_notify("run-1", check_fn, "dataset-qa", wait=True)
-        printed = " ".join(str(call) for call in mock_print.call_args_list)
+        wait_or_notify("run-1", check_fn, "dataset-qa", wait=True)
+        printed = " ".join(str(call) for call in console_print.call_args_list)
         assert "cache/run-1.zip" in printed
 
-    def test_wait_true_no_print_when_results_none(self):
+    def test_wait_true_no_print_when_results_none(self, console_print: Mock):
         check_fn = MagicMock(return_value=None)
-        with patch.object(cli_common.console, "print") as mock_print:
-            wait_or_notify("run-1", check_fn, "dataset-qa", wait=True)
-        mock_print.assert_not_called()
+        wait_or_notify("run-1", check_fn, "dataset-qa", wait=True)
+        console_print.assert_not_called()
 
     def test_wait_false_returns_none_without_calling_check_fn(self):
         check_fn = MagicMock()
         assert wait_or_notify("run-1", check_fn, "dataset-qa", wait=False) is None
         check_fn.assert_not_called()
 
-    def test_wait_false_prints_check_hint(self):
-        with patch.object(cli_common.console, "print") as mock_print:
-            wait_or_notify("run-1", MagicMock(), "dataset-qa", wait=False)
-        output = mock_print.call_args[0][0]
+    def test_wait_false_prints_check_hint(self, console_print: Mock):
+        wait_or_notify("run-1", MagicMock(), "dataset-qa", wait=False)
+        output = console_print.call_args[0][0]
         assert "dataset-qa check" in output
