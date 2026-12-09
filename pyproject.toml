@@ -49,7 +49,7 @@ dependencies = [
 ]
 
 [project.scripts]
-hirundo = "hirundo.cli:app"
+hirundo = "hirundo.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/Hirundo-io/hirundo-python-sdk"

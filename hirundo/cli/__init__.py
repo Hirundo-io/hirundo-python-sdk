@@ -9,8 +9,10 @@ from pathlib import Path
 from typing import Annotated, TypeAlias, cast
 from urllib.parse import urlparse
 
+import requests
 import typer
 from dotenv import dotenv_values, set_key, unset_key
+from rich.markup import escape
 
 from hirundo._credentials import (
     KeyringUnavailableError,
@@ -20,7 +22,7 @@ from hirundo._credentials import (
     save_api_key_to_keyring,
     with_default_scheme,
 )
-from hirundo._env import API_HOST, EnvLocation
+from hirundo._env import API_HOST, EnvLocation, MissingApiKeyError
 from hirundo.cli._common import (
     docs,
     error,
@@ -508,6 +510,39 @@ def list_runs(
     if run_type is RunType.DATASET_QA:
         columns += ("Run Args",)
     print_runs_table("Runs:", columns, rows)
+
+
+_HTTP_ERROR_HINTS = {
+    401: "Check your API key: run `hirundo setup` or set HIRUNDO_API_KEY.",
+    403: "Your API key does not have access to this resource.",
+    404: "Check the run ID, and that this API host offers this feature "
+    "(`hirundo change-remote` switches hosts).",
+}
+
+
+def _describe_http_error(http_error: requests.HTTPError) -> str:
+    response = http_error.response
+    hint = _HTTP_ERROR_HINTS.get(response.status_code) if response is not None else None
+    return f"{http_error}. {hint}" if hint else str(http_error)
+
+
+def main() -> None:
+    """Run the CLI, showing setup and API errors as one line, not a traceback."""
+    try:
+        app()
+    except MissingApiKeyError as missing_key_error:
+        message = str(missing_key_error)
+    except requests.HTTPError as http_error:
+        message = _describe_http_error(http_error)
+    except requests.ConnectionError:
+        message = (
+            f"Could not reach the Hirundo API host {API_HOST}. Check your network "
+            "connection, or switch hosts with `hirundo change-remote`."
+        )
+    else:
+        return
+    error(escape(message))
+    raise SystemExit(1) from None
 
 
 typer_click_object = typer.main.get_command(app)

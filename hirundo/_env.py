@@ -12,6 +12,7 @@ from hirundo._credentials import (
     normalize_api_host,
     with_default_scheme,
 )
+from hirundo._hirundo_error import HirundoError
 
 
 class EnvLocation(enum.Enum):
@@ -98,9 +99,13 @@ EXTERNAL_EVAL_ALLOWED_DOWNLOAD_ORIGINS = tuple(
 )
 
 
+class MissingApiKeyError(HirundoError, ValueError):
+    """Raised when no Hirundo API key is configured."""
+
+
 def check_api_key() -> None:
     if not API_KEY:
-        raise ValueError(
+        raise MissingApiKeyError(
             "Hirundo API key is not configured. Set HIRUNDO_API_KEY or run "
             "`hirundo setup`."
         )

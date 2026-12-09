@@ -1,3 +1,3 @@
-from hirundo.cli import app
+from hirundo.cli import main
 
-app()
+main()
