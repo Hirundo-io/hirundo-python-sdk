@@ -94,6 +94,11 @@ def enum_values(enum_cls: type[Enum]) -> str:
     return ", ".join(member.value for member in enum_cls)
 
 
+def enum_or_raw_value(value: Enum | str | None) -> str | None:
+    """Return an enum member's value, or a raw server value this SDK does not know."""
+    return value.value if isinstance(value, Enum) else value
+
+
 def validate_enum(value: str, enum_cls: type[Enum], label: str) -> Any:
     """Return the enum member for a case-insensitive value, or exit with an error."""
     try:

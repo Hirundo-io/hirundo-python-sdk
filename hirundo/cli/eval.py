@@ -5,6 +5,7 @@ import typer
 from hirundo.cli._common import (
     ArchivedOption,
     WaitOption,
+    enum_or_raw_value,
     enum_values,
     error,
     hirundo_epilog,
@@ -118,8 +119,8 @@ def eval_list(archived: ArchivedOption = False):
                 str(run.run_id),
                 str(run.name),
                 str(run.status),
-                run.framework.value,
-                run.preset_type.value if run.preset_type else None,
+                enum_or_raw_value(run.framework),
+                enum_or_raw_value(run.preset_type),
                 run.created_at.isoformat(),
             )
             for run in runs

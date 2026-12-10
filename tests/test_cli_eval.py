@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 from hirundo import BBQBiasType, EvalRunInfo, ModelOrRun, UnqoverBiasType
 from hirundo.cli import app
@@ -243,3 +245,81 @@ def test_eval_run_rejects_bias_type_unsupported_by_preset(
     assert result.exit_code == 1
     assert expected_message in " ".join(result.output.split())
     assert launches == []
+
+
+class _EvalListResponse:
+    status_code = 200
+
+    def __init__(self, payload: list[dict[str, str | int | None]]) -> None:
+        self._payload = payload
+
+    def json(self) -> list[dict[str, str | int | None]]:
+        return self._payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+
+def _eval_list_payload(
+    run_id: str, preset_type: str, bias_type: str, framework: str
+) -> dict[str, str | int | None]:
+    return {
+        "id": 1,
+        "name": f"{run_id} name",
+        "model_id": 42,
+        "model": None,
+        "source_run_id": None,
+        "source_run": None,
+        "framework": framework,
+        "preset_type": preset_type,
+        "bias_type": bias_type,
+        "run_id": run_id,
+        "mlflow_run_id": None,
+        "status": "SUCCESS",
+        "created_at": CREATED_AT.isoformat(),
+    }
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["eval", "list"], ["list-runs", "--run-type", "llm-evaluation"]],
+)
+def test_eval_lists_keep_runs_with_values_this_sdk_does_not_know(
+    monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    payload = [
+        _eval_list_payload("known-run", "BBQ_BIAS", "GENDER", "llm-behavior-eval"),
+        _eval_list_payload("new-run", "NEW_PRESET", "NEW_BIAS", "new-framework"),
+    ]
+
+    def get(url: str, **kwargs: Any) -> _EvalListResponse:
+        return _EvalListResponse(payload)
+
+    monkeypatch.setattr("hirundo.llm_behavior_eval.get_headers", dict)
+    monkeypatch.setattr("hirundo.llm_behavior_eval.requests.get", get)
+    use_wide_console(monkeypatch)
+
+    result = CliRunner().invoke(app, command)
+
+    assert result.exit_code == 0, result.output
+    for expected_text in ("known-run", "new-run"):
+        assert expected_text in result.output
+    if command[0] == "eval":
+        for expected_text in ("BBQ_BIAS", "NEW_PRESET", "new-framework"):
+            assert expected_text in result.output
+
+
+def test_eval_record_keeps_values_this_sdk_does_not_know() -> None:
+    run_record = LlmBehaviorEval._parse_eval_run_record(
+        _eval_list_payload("new-run", "NEW_PRESET", "NEW_BIAS", "new-framework")
+    )
+    known_record = LlmBehaviorEval._parse_eval_run_record(
+        _eval_list_payload("known-run", "BBQ_BIAS", "GENDER", "inspect-evals")
+    )
+
+    assert run_record.preset_type == "NEW_PRESET"
+    assert run_record.bias_type == "NEW_BIAS"
+    assert run_record.framework == "new-framework"
+    assert known_record.preset_type is PresetType.BBQ_BIAS
+    assert known_record.bias_type is BBQBiasType.GENDER
+    assert known_record.framework is EvalFramework.INSPECT_EVALS
