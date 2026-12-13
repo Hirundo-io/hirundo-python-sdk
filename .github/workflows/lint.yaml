@@ -19,7 +19,7 @@ jobs:
         python-version: ["3.11.5", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v3
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           python-version: ${{ matrix.python-version }}
       - run: |
@@ -40,7 +40,7 @@ jobs:
         python-version: ["3.11.5", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v3
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           python-version: ${{ matrix.python-version }}
       - run: |
