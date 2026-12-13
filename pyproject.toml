@@ -66,8 +66,8 @@ transformers = [
     #  ⬆️ Required to fix vulnerability GHSA-rrmf-rvhw-rf47
     "peft>=0.18.1",
     "accelerate>=1.15.0",
-    "filelock>=4.2.1",
-    #  ⬆️ PyTorch and Hugging Face Hub require filelock. Fixes CVE-2026-112940 and related advisories.
+    "filelock>=4.3.0",
+    #  ⬆️ PyTorch and Hugging Face Hub require filelock. Fixes CVE-2026-144333 and related advisories.
 ]
 
 [dependency-groups]
