@@ -400,6 +400,32 @@ def test_setup_keeps_variable_reference_in_previous_host_when_key_save_fails(
     }
 
 
+def test_setup_keeps_host_saved_by_another_setup_when_api_key_cannot_be_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    dotenv_path.write_text("HIRUNDO_API_HOST='https://old.example.com'\n")
+    _use_home_config(monkeypatch, dotenv_path)
+    other_setup = {
+        "HIRUNDO_API_HOST": "https://other.example.com",
+        "HIRUNDO_API_KEY": "other-secret",
+    }
+
+    def finish_other_setup_and_fail(api_host: str, api_key: str) -> str:
+        for var_name, var_value in other_setup.items():
+            _upsert_env(dotenv_path, var_name, var_value)
+        raise KeyringUnavailableError
+
+    monkeypatch.setattr(
+        "hirundo.cli.save_api_key_to_keyring", finish_other_setup_and_fail
+    )
+
+    with pytest.raises(typer.BadParameter, match="No usable operating-system keyring"):
+        setup("new-secret", "https://new.example.com", KeyStorage.KEYRING)
+
+    assert dotenv_values(dotenv_path) == other_setup
+
+
 def test_setup_reports_failed_host_restore_and_keeps_api_key_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -540,6 +566,37 @@ def test_save_api_key_restores_keyring_value_when_file_write_fails(
     assert not dotenv_path.exists()
 
 
+def test_save_api_key_keeps_keyring_value_saved_by_another_run_on_file_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    (tmp_path / "..hirundo.conf.hirundo.lock").touch()
+    location = EnvLocation.HOME
+    api_host = "https://api.hirundo.io"
+    keyring_entries = {api_host: "old-secret"}
+
+    def save_to_keyring(api_host: str, api_key: str) -> str:
+        keyring_entries[api_host] = api_key
+        return "TestKeyring"
+
+    def delete_then_other_run_saves(api_host: str) -> bool:
+        deleted = keyring_entries.pop(api_host, None) is not None
+        save_to_keyring(api_host, "other-secret")
+        return deleted
+
+    monkeypatch.setattr(location, "_value_", dotenv_path)
+    monkeypatch.setattr("hirundo.cli.load_api_key_from_keyring", keyring_entries.get)
+    monkeypatch.setattr("hirundo.cli.save_api_key_to_keyring", save_to_keyring)
+    monkeypatch.setattr(
+        "hirundo.cli.delete_api_key_from_keyring", delete_then_other_run_saves
+    )
+
+    with pytest.raises(RuntimeError, match="already being updated"):
+        _save_api_key("new-secret", api_host, KeyStorage.FILE, location)
+
+    assert keyring_entries == {api_host: "other-secret"}
+
+
 @pytest.mark.parametrize("key_storage", [KeyStorage.AUTO, KeyStorage.FILE])
 def test_save_api_key_reports_lost_keyring_value_and_keeps_file_write_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key_storage: KeyStorage
@@ -548,14 +605,15 @@ def test_save_api_key_reports_lost_keyring_value_and_keeps_file_write_error(
     (tmp_path / "..hirundo.conf.hirundo.lock").touch()
     location = EnvLocation.HOME
     errors: list[str] = []
+    keyring_entries = {"https://api.hirundo.io": "old-secret"}
+
+    def delete_from_keyring(api_host: str) -> bool:
+        return keyring_entries.pop(api_host, None) is not None
+
     monkeypatch.setattr(location, "_value_", dotenv_path)
     monkeypatch.setattr("hirundo.cli.error", errors.append)
-    monkeypatch.setattr(
-        "hirundo.cli.load_api_key_from_keyring", lambda api_host: "old-secret"
-    )
-    monkeypatch.setattr(
-        "hirundo.cli.delete_api_key_from_keyring", lambda api_host: True
-    )
+    monkeypatch.setattr("hirundo.cli.load_api_key_from_keyring", keyring_entries.get)
+    monkeypatch.setattr("hirundo.cli.delete_api_key_from_keyring", delete_from_keyring)
     monkeypatch.setattr("hirundo.cli.save_api_key_to_keyring", _keyring_unavailable)
 
     with pytest.raises(RuntimeError, match="already being updated"):

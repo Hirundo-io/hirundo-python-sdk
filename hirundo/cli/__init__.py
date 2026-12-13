@@ -277,7 +277,8 @@ def _save_api_key_to_file(
     api_key: str, api_host: str, env_location: EnvLocation | None = None
 ) -> None:
     # A keyring key takes precedence over the file, so it must be removed before
-    # the file key is reported as active, and restored if the file write fails.
+    # the file key is reported as active, and restored if the file write fails,
+    # unless another run saved a keyring key meanwhile.
     previous_api_key = load_api_key_from_keyring(api_host)
     try:
         delete_api_key_from_keyring(api_host)
@@ -287,7 +288,7 @@ def _save_api_key_to_file(
     try:
         saved_to = upsert_env("HIRUNDO_API_KEY", api_key, env_location)
     except Exception:
-        if previous_api_key is not None:
+        if previous_api_key is not None and load_api_key_from_keyring(api_host) is None:
             try:
                 save_api_key_to_keyring(api_host, previous_api_key)
             except KeyringUnavailableError:
@@ -402,13 +403,16 @@ def setup(
     # Save the host first, so a failed host write leaves the old setup untouched,
     # and put the old host back if the key then cannot be saved for any reason,
     # including Ctrl+C, so the new host is not left paired with the old key.
+    # The old host is only put back while the file still holds this run's host,
+    # so a setup that finished meanwhile keeps its host next to its key.
     previous_api_host = _read_env_value(env_location, "HIRUNDO_API_HOST")
     saved_to = upsert_env("HIRUNDO_API_HOST", normalized_api_host, env_location)
     try:
         _save_api_key(api_key, normalized_api_host, key_storage, env_location)
     except BaseException:
         try:
-            _restore_env_value(env_location, "HIRUNDO_API_HOST", previous_api_host)
+            if _read_env_value(env_location, "HIRUNDO_API_HOST") == normalized_api_host:
+                _restore_env_value(env_location, "HIRUNDO_API_HOST", previous_api_host)
         except Exception:
             error(
                 "The API key could not be saved, and the previous API host could "
