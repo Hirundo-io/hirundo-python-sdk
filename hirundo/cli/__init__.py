@@ -352,7 +352,7 @@ def _save_api_host(api_host: str, env_location: EnvLocation | None = None) -> No
 
 def _read_env_value(env_location: EnvLocation, var_name: str) -> str | None:
     _, _, contents = _read_secure_config(env_location.value)
-    return dotenv_values(stream=StringIO(contents)).get(var_name)
+    return dotenv_values(stream=StringIO(contents), interpolate=False).get(var_name)
 
 
 def _restore_env_value(

@@ -383,6 +383,23 @@ def test_setup_restores_previous_host_when_interrupted_while_saving_api_key(
     assert dotenv_path.read_text() == previous_config
 
 
+def test_setup_keeps_variable_reference_in_previous_host_when_key_save_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    dotenv_path.write_text("HIRUNDO_API_HOST=https://${DEPLOY_HOST}\n")
+    monkeypatch.setenv("DEPLOY_HOST", "deploy.example.com")
+    _use_home_config(monkeypatch, dotenv_path)
+    monkeypatch.setattr("hirundo.cli.save_api_key_to_keyring", _keyring_unavailable)
+
+    with pytest.raises(typer.BadParameter, match="No usable operating-system keyring"):
+        setup("new-secret", "https://new.example.com", KeyStorage.KEYRING)
+
+    assert dotenv_values(dotenv_path, interpolate=False) == {
+        "HIRUNDO_API_HOST": "https://${DEPLOY_HOST}"
+    }
+
+
 def test_setup_reports_failed_host_restore_and_keeps_api_key_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
