@@ -398,6 +398,9 @@ def test_setup_keeps_variable_reference_in_previous_host_when_key_save_fails(
     assert dotenv_values(dotenv_path, interpolate=False) == {
         "HIRUNDO_API_HOST": "https://${DEPLOY_HOST}"
     }
+    assert dotenv_values(dotenv_path) == {
+        "HIRUNDO_API_HOST": "https://deploy.example.com"
+    }
 
 
 def test_setup_keeps_host_saved_by_another_setup_when_api_key_cannot_be_saved(
