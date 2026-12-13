@@ -17,6 +17,13 @@ def console_print(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return print_mock
 
 
+@pytest.fixture
+def error_console_print(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    print_mock = Mock()
+    monkeypatch.setattr(cli_common.error_console, "print", print_mock)
+    return print_mock
+
+
 class TestRequireExactlyOne:
     def test_exactly_one_set_is_ok(self):
         require_exactly_one(("--a", "x"), ("--b", None))
@@ -33,10 +40,10 @@ class TestRequireExactlyOne:
             require_exactly_one(*options)
         assert exc.value.exit_code == 1
 
-    def test_error_message_lists_option_names(self, console_print: Mock):
+    def test_error_message_lists_option_names(self, error_console_print: Mock):
         with pytest.raises(typer.Exit):
             require_exactly_one(("--a", None), ("--b", None))
-        output = console_print.call_args[0][0]
+        output = error_console_print.call_args[0][0]
         assert "--a or --b" in output
 
 
@@ -52,10 +59,12 @@ class TestValidateRunId:
             validate_run_id(bad_id)
         assert exc.value.exit_code == 1
 
-    def test_invalid_id_prints_message(self, console_print: Mock, bad_id="bad id"):
+    def test_invalid_id_prints_message(
+        self, error_console_print: Mock, bad_id="bad id"
+    ):
         with pytest.raises(typer.Exit):
             validate_run_id(bad_id)
-        output = console_print.call_args[0][0]
+        output = error_console_print.call_args[0][0]
         assert "bad id" in output
         assert "may only contain" in output
 

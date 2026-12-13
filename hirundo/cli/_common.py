@@ -20,6 +20,8 @@ hirundo_epilog = (
 )
 
 console = Console()
+# Warnings and errors go to stderr, so redirected output holds only results.
+error_console = Console(stderr=True)
 
 
 def success(message: str) -> None:
@@ -33,13 +35,13 @@ def info(message: str) -> None:
 
 
 def warn(message: str) -> None:
-    """Print a warning message in yellow."""
-    console.print(f"[yellow]{message}[/yellow]")
+    """Print a warning message in yellow to stderr."""
+    error_console.print(f"[yellow]{message}[/yellow]")
 
 
 def error(message: str) -> None:
-    """Print an error message in red."""
-    console.print(f"[red]{message}[/red]")
+    """Print an error message in red to stderr."""
+    error_console.print(f"[red]{message}[/red]")
 
 
 ArchivedOption: TypeAlias = Annotated[

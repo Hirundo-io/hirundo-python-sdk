@@ -1,29 +1,69 @@
 import sys
+from collections.abc import Generator
 
+import httpx
 import pytest
 import requests
 from hirundo.cli import main
 from hirundo.unlearning_llm import LlmModel
+from httpx_sse import ServerSentEvent
 from tests.cli_test_helpers import use_wide_console
 
 _LLM_LIST_URL = "https://api.example.test/unlearning-llm/llm/"
+_RUN_ID = "missing-run"
 
 
-def _run_llm_list(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def _run_cli_error(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *command: str,
 ) -> str:
-    """Run `hirundo llm list` through `main` and return its combined output."""
-    monkeypatch.setattr(sys, "argv", ["hirundo", "llm", "list"])
+    """Run a failing `hirundo` command through `main` and return its error line."""
+    monkeypatch.setattr(sys, "argv", ["hirundo", *command])
     use_wide_console(monkeypatch)
 
     with pytest.raises(SystemExit) as exit_info:
         main()
 
     captured = capsys.readouterr()
-    output = captured.out + captured.err
-    assert exit_info.value.code == 1, output
-    assert "Traceback" not in output
-    return output
+    assert exit_info.value.code == 1, captured.out + captured.err
+    assert "Traceback" not in captured.out + captured.err
+    assert captured.out == ""
+    error_lines = [line for line in captured.err.splitlines() if line.strip()]
+    assert len(error_lines) == 1, captured.err
+    return error_lines[0]
+
+
+def _run_llm_list(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> str:
+    """Run `hirundo llm list` through `main` and return its error line."""
+    return _run_cli_error(monkeypatch, capsys, "llm", "list")
+
+
+def _run_dataset_qa_check(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> str:
+    """Run `hirundo dataset-qa check` through `main` and return its error line."""
+    monkeypatch.setattr("hirundo._env.API_KEY", "test-key")
+    monkeypatch.setattr("hirundo.dataset_qa.tqdm", _SilentProgress)
+    return _run_cli_error(monkeypatch, capsys, "dataset-qa", "check", _RUN_ID)
+
+
+class _SilentProgress:
+    """Progress bar stand-in, so only the CLI's own messages reach stderr."""
+
+    def __init__(self, total: float) -> None:
+        self.n = 0.0
+
+    def set_description(self, description: str) -> None:
+        pass
+
+    def refresh(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
 
 
 def _make_list_raise(monkeypatch: pytest.MonkeyPatch, raised: Exception) -> None:
@@ -98,3 +138,37 @@ def test_connection_error_prints_one_line(
 
     assert "Could not reach the Hirundo API host" in output
     assert "Name resolution failed" not in output
+
+
+def test_check_connection_error_prints_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse_connection(
+        transport: httpx.HTTPTransport, request: httpx.Request
+    ) -> httpx.Response:
+        raise httpx.ConnectError("Name or service not known", request=request)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", refuse_connection)
+
+    error_line = _run_dataset_qa_check(monkeypatch, capsys)
+
+    assert "Could not reach the Hirundo API host" in error_line
+    assert "Name or service not known" not in error_line
+
+
+def test_check_missing_run_prints_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def missing_run_events(
+        client: httpx.Client,
+        method: str,
+        url: str,
+        headers: dict[str, str] | None = None,
+    ) -> Generator[ServerSentEvent, None, None]:
+        yield ServerSentEvent(data='{"detail": "Run not found"}')
+
+    monkeypatch.setattr("hirundo._run_checking.iter_sse_retrying", missing_run_events)
+
+    error_line = _run_dataset_qa_check(monkeypatch, capsys)
+
+    assert error_line == "Run not found"

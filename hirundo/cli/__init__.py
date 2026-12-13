@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Annotated, TypeAlias, cast
 from urllib.parse import urlparse
 
+import httpx
 import requests
 import typer
 from dotenv import dotenv_values, set_key, unset_key
@@ -22,7 +23,8 @@ from hirundo._credentials import (
     save_api_key_to_keyring,
     with_default_scheme,
 )
-from hirundo._env import API_HOST, EnvLocation, MissingApiKeyError
+from hirundo._env import API_HOST, EnvLocation
+from hirundo._hirundo_error import HirundoError
 from hirundo.cli._common import (
     docs,
     error,
@@ -531,14 +533,14 @@ def _describe_http_error(http_error: requests.HTTPError) -> str:
 
 
 def main() -> None:
-    """Run the CLI, showing setup and API errors as one line, not a traceback."""
+    """Run the CLI, showing setup, API, and run errors as one line, not a traceback."""
     try:
         app()
-    except MissingApiKeyError as missing_key_error:
-        message = str(missing_key_error)
+    except HirundoError as sdk_error:
+        message = str(sdk_error)
     except requests.HTTPError as http_error:
         message = _describe_http_error(http_error)
-    except requests.ConnectionError:
+    except (requests.ConnectionError, httpx.TransportError):
         message = (
             f"Could not reach the Hirundo API host {API_HOST}. Check your network "
             "connection, or switch hosts with `hirundo change-remote`."
