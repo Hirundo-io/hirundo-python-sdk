@@ -3,8 +3,8 @@ import datetime
 import time
 import typing
 from collections.abc import AsyncGenerator, Generator
-from enum import Enum
-from typing import overload
+from enum import Enum, StrEnum
+from typing import Annotated, TypeAlias, TypeVar, overload
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -43,17 +43,26 @@ logger = get_logger(__name__)
 STATUS_TO_TEXT_MAP = build_status_text_map("LLM behavior eval")
 RECONNECT_DELAY_SECONDS = 1.0
 
+_EnumT = TypeVar("_EnumT", bound=Enum)
+
+ServerEnum: TypeAlias = Annotated[_EnumT | str, Field(union_mode="left_to_right")]
+"""An enum value reported by the server.
+
+A newer server can report values that this SDK version does not know yet. Those
+stay as the raw string, so listing runs keeps working.
+"""
+
 
 class HirundoLlmBehaviorEvalError(HirundoError):
     pass
 
 
-class ModelOrRun(str, Enum):
+class ModelOrRun(StrEnum):
     MODEL = "model"
     RUN = "run"
 
 
-class PresetType(str, Enum):
+class PresetType(StrEnum):
     BBQ_BIAS = "BBQ_BIAS"
     BBQ_UNBIAS = "BBQ_UNBIAS"
     UNQOVER_BIAS = "UNQOVER_BIAS"
@@ -67,7 +76,7 @@ class PresetType(str, Enum):
 REFUSAL_PRESET_TYPES = {PresetType.XSTEST, PresetType.OR_BENCH}
 
 
-class EvalFramework(str, Enum):
+class EvalFramework(StrEnum):
     """Evaluation implementation used by a unified LLM evaluation run."""
 
     LLM_BEHAVIOR_EVAL = "llm-behavior-eval"
@@ -148,9 +157,9 @@ class EvalRunRecord(BaseModel):
     model: OutputLlm | None
     source_run_id: str | None
     source_run: OutputUnlearningLlmRun | None
-    framework: EvalFramework = EvalFramework.LLM_BEHAVIOR_EVAL
-    preset_type: PresetType | None = None
-    bias_type: BBQBiasType | UnqoverBiasType | None = None
+    framework: ServerEnum[EvalFramework] = EvalFramework.LLM_BEHAVIOR_EVAL
+    preset_type: ServerEnum[PresetType] | None = None
+    bias_type: ServerEnum[BBQBiasType | UnqoverBiasType] | None = None
     task_ids: list[str] | None = None
     sample_limit: int | None = None
     attempt_timeout: int | None = Field(

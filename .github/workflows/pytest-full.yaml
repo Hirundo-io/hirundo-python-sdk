@@ -28,7 +28,7 @@ jobs:
             env: RUN_COCO_OD_GCP_SANITY_DATA_QA
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       - name: Install dependencies on Linux and macOS
         run: |
           uv venv
