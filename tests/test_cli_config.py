@@ -464,8 +464,9 @@ def test_explicit_file_storage_fails_when_keyring_is_locked(
     )
 
     # A locked keyring may hold an older key that would win over the file.
-    assert isinstance(result.exception, HirundoError), result.output
-    assert "Unlock the keyring" in str(result.exception)
+    assert result.exit_code == 1, result.output
+    assert "Traceback" not in result.output
+    assert "Unlock the keyring" in " ".join(result.output.split())
     assert not dotenv_path.exists()
 
 

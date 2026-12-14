@@ -128,3 +128,24 @@ jobs:
           tests/test_cli_*.py
           tests/test_credentials.py
           tests/test_env.py
+
+  # Installs the lowest dependency versions pyproject.toml allows, so a floor that
+  # is too low to import the CLI fails here.
+  cli_minimum_versions:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          python-version: "3.11.5"
+      - name: Install the lowest allowed dependencies
+        run: |
+          uv venv
+          uv pip install --resolution lowest-direct .
+      - name: Check that the CLI starts
+        run: .venv/bin/hirundo --help
