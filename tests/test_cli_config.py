@@ -231,6 +231,33 @@ def test_rewrite_env_restricts_copy_before_writing_to_it(
     assert "new-secret" in copy_contents_when_restricted[-1]
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows cannot delete the copy while it is open, so it cannot be swapped.",
+)
+def test_rewrite_env_writes_copy_through_open_file_not_its_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".env"
+    dotenv_path.write_text("HIRUNDO_API_KEY='secret'\n")
+    other_file = tmp_path / "other-file"
+    other_file.write_text("unrelated\n")
+    swapped_paths: list[Path] = []
+
+    def swap_copy_for_symbolic_link(path: Path) -> None:
+        if not swapped_paths:
+            path.unlink()
+            path.symlink_to(other_file)
+            swapped_paths.append(path)
+
+    monkeypatch.setattr("hirundo.cli.restrict_to_owner", swap_copy_for_symbolic_link)
+
+    _upsert_env(dotenv_path, "OTHER_SETTING", "value")
+
+    assert swapped_paths
+    assert other_file.read_text() == "unrelated\n"
+
+
 def test_upsert_env_updates_symbolic_link_target_securely(tmp_path: Path) -> None:
     target_path = tmp_path / "target"
     target_path.write_text("OTHER_SETTING='preserved'\n")
@@ -542,7 +569,9 @@ def test_change_remote_keeps_file_with_api_key_when_permissions_cannot_be_set(
     )
     dotenv_path.write_text(previous_config)
     _use_home_config(monkeypatch, dotenv_path)
+    edit_copy = Mock()
     monkeypatch.setattr("hirundo.cli.restrict_to_owner", _fail_to_restrict)
+    monkeypatch.setattr("hirundo.cli.set_key", edit_copy)
 
     result = CliRunner().invoke(
         app, ["change-remote", "--api-host", "https://new.example.com"]
@@ -550,18 +579,19 @@ def test_change_remote_keeps_file_with_api_key_when_permissions_cannot_be_set(
 
     assert result.exit_code == 1, result.output
     assert "Traceback" not in result.output
-    assert "hirundo set-api-key --key-storage keyring" in " ".join(
-        result.output.split()
-    )
+    assert "would contain your API key" in " ".join(result.output.split())
+    # The existing key is never copied into a file others may read.
+    edit_copy.assert_not_called()
     assert dotenv_path.read_text() == previous_config
     assert _files_in(tmp_path) == [".hirundo.conf"]
 
 
-def test_keyring_save_removes_file_api_key_when_permissions_cannot_be_set(
+def test_keyring_save_warns_when_older_file_key_cannot_be_removed_privately(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dotenv_path = tmp_path / ".hirundo.conf"
-    dotenv_path.write_text("HIRUNDO_API_KEY='old-secret'\nOTHER_SETTING='kept'\n")
+    previous_config = "HIRUNDO_API_KEY='old-secret'\nOTHER_SETTING='kept'\n"
+    dotenv_path.write_text(previous_config)
     location = EnvLocation.HOME
     warnings = _capture_warnings(monkeypatch)
     monkeypatch.setattr(location, "_value_", dotenv_path)
@@ -575,8 +605,32 @@ def test_keyring_save_removes_file_api_key_when_permissions_cannot_be_set(
         == "keyring"
     )
 
-    assert dotenv_values(dotenv_path) == {"OTHER_SETTING": "kept"}
-    assert any("contains no API key" in message for message in warnings)
+    # Removing the key means first copying it into a file others may read.
+    assert dotenv_path.read_text() == previous_config
+    assert _files_in(tmp_path) == [".hirundo.conf"]
+    assert any("remove the HIRUNDO_API_KEY line" in message for message in warnings)
+
+
+def test_rewrite_env_rejects_api_key_when_edited_copy_cannot_be_restricted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".env"
+    dotenv_path.write_text("OTHER_SETTING='preserved'\n")
+    restrict_calls: list[Path] = []
+
+    def fail_after_edit(path: Path) -> None:
+        restrict_calls.append(path)
+        if len(restrict_calls) > 1:
+            _fail_to_restrict(path)
+
+    monkeypatch.setattr("hirundo.cli.restrict_to_owner", fail_after_edit)
+
+    with pytest.raises(HirundoError, match="was not changed"):
+        _upsert_env(dotenv_path, "HIRUNDO_API_KEY", "secret")
+
+    assert len(restrict_calls) == 2
+    assert dotenv_path.read_text() == "OTHER_SETTING='preserved'\n"
+    assert _files_in(tmp_path) == [".env"]
 
 
 def test_explicit_file_storage_fails_when_keyring_is_locked(

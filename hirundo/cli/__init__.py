@@ -150,15 +150,19 @@ def _permission_problem(permission_error: OSError) -> str:
     return permission_error.strerror or str(permission_error)
 
 
+class _UnprotectedApiKeyError(HirundoError):
+    """A configuration file would hold the API key without owner-only access."""
+
+
 def _unprotected_api_key_error(
     dotenv_path: Path, permission_error: OSError
-) -> HirundoError:
-    return HirundoError(
+) -> _UnprotectedApiKeyError:
+    return _UnprotectedApiKeyError(
         f"{dotenv_path} was not changed: access to it could not be limited to your "
         f"user ({_permission_problem(permission_error)}), and it would contain your "
-        "API key. Run `hirundo set-api-key --key-storage keyring` or set "
-        "HIRUNDO_API_KEY in the environment instead, or keep the file on a drive "
-        "that supports file permissions."
+        "API key. Keep the API key in the operating-system keyring or in the "
+        "HIRUNDO_API_KEY environment variable instead of this file, or keep the "
+        "file on a drive that supports file permissions."
     )
 
 
@@ -201,17 +205,23 @@ def _rewrite_env(
         os.close(lock_descriptor)
         dotenv_path, original_status, contents = _read_secure_config(dotenv_path)
         with tempfile.NamedTemporaryFile(
-            delete=False, prefix=".hirundo-", dir=dotenv_path.parent
+            mode="w",
+            encoding="utf-8",
+            delete=False,
+            prefix=".hirundo-",
+            dir=dotenv_path.parent,
         ) as temporary_file:
             temporary_path = Path(temporary_file.name)
-        # Restrict the empty copy before writing, so a new API key never sits in
-        # a copy with the folder's permissions. Other edits go ahead if this
-        # fails: the copy then holds no more than the original file, and the
-        # check after the edit decides whether it may replace the original.
-        permission_error = _try_restrict_to_owner(temporary_path)
-        if permission_error is not None and adds_api_key:
-            raise _unprotected_api_key_error(dotenv_path, permission_error)
-        temporary_path.write_text(contents, encoding="utf-8")
+            # Restrict the empty copy before writing, so an API key never sits
+            # in a copy with the folder's permissions.
+            permission_error = _try_restrict_to_owner(temporary_path)
+            if permission_error is not None and (
+                adds_api_key or _holds_api_key(contents)
+            ):
+                raise _unprotected_api_key_error(dotenv_path, permission_error)
+            # Write through the open file: reopening the path could follow a
+            # symbolic link that replaced the copy meanwhile.
+            temporary_file.write(contents)
         mutation(temporary_path)
         # python-dotenv replaces the file it edits, so restrict the version kept.
         permission_error = _try_restrict_to_owner(temporary_path)
@@ -438,11 +448,23 @@ def _save_api_key(
                 )
         else:
             location = env_location or _preferred_env_location()
-            _remove_env_key(location.value, "HIRUNDO_API_KEY")
+            try:
+                _remove_env_key(location.value, "HIRUNDO_API_KEY")
+                older_key_kept = False
+            except _UnprotectedApiKeyError:
+                older_key_kept = True
             success(
                 "API key saved to the operating-system keyring "
                 f"([bold]{backend_name}[/bold])."
             )
+            if older_key_kept:
+                warn(
+                    "The older API key could not be removed from "
+                    f"[bold]{_location_label(location.name)}[/bold]: access to "
+                    "that file could not be limited to your user while editing "
+                    "it. The keyring key is used instead; remove the "
+                    "HIRUNDO_API_KEY line from the file by hand."
+                )
             return "keyring"
 
     location = _save_api_key_to_file(api_key, api_host, env_location)
