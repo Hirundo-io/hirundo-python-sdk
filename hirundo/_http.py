@@ -4,6 +4,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 import hirundo.logger
+from hirundo._env import check_api_host
 
 logger = hirundo.logger.get_logger(__name__)
 
@@ -38,22 +39,25 @@ class _RequestsShim:
     Response = _requests.Response
 
     def request(self, method: str, url: str, **kwargs) -> Response:
+        # Requests without auth headers, such as the public config, also need a
+        # valid host, so every request checks it here.
+        check_api_host()
         return _SESSION.request(method=method, url=url, **kwargs)
 
     def get(self, url: str, **kwargs) -> Response:
-        return _SESSION.get(url, **kwargs)
+        return self.request("GET", url, **kwargs)
 
     def post(self, url: str, **kwargs) -> Response:
-        return _SESSION.post(url, **kwargs)
+        return self.request("POST", url, **kwargs)
 
     def delete(self, url: str, **kwargs) -> Response:
-        return _SESSION.delete(url, **kwargs)
+        return self.request("DELETE", url, **kwargs)
 
     def patch(self, url: str, **kwargs) -> Response:
-        return _SESSION.patch(url, **kwargs)
+        return self.request("PATCH", url, **kwargs)
 
     def put(self, url: str, **kwargs) -> Response:
-        return _SESSION.put(url, **kwargs)
+        return self.request("PUT", url, **kwargs)
 
 
 # Public shim to be imported by modules instead of the raw requests package
