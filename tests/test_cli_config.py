@@ -1,3 +1,4 @@
+import os
 import stat
 import sys
 from pathlib import Path
@@ -48,6 +49,25 @@ def test_upsert_env_tightens_existing_file_permissions(tmp_path: Path) -> None:
     _upsert_env(dotenv_path, "HIRUNDO_API_KEY", "secret")
 
     _assert_owner_only(dotenv_path)
+    assert dotenv_values(dotenv_path) == {
+        "OTHER_SETTING": "preserved",
+        "HIRUNDO_API_KEY": "secret",
+    }
+
+
+def test_upsert_env_skips_mode_change_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".env"
+    dotenv_path.write_text("OTHER_SETTING='preserved'\n")
+    # On Windows, Python 3.13+ provides os.fchmod, but it fails on a read-only handle.
+    fchmod = Mock(side_effect=PermissionError(13, "Access is denied"))
+    monkeypatch.setattr(os, "fchmod", fchmod, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    _upsert_env(dotenv_path, "HIRUNDO_API_KEY", "secret")
+
+    fchmod.assert_not_called()
     assert dotenv_values(dotenv_path) == {
         "OTHER_SETTING": "preserved",
         "HIRUNDO_API_KEY": "secret",

@@ -1,6 +1,7 @@
 import os
 import re
 import stat
+import sys
 import tempfile
 from collections.abc import Callable, Sequence
 from enum import StrEnum
@@ -109,7 +110,9 @@ def _read_secure_config(
             raise CliInputError(
                 f"Configuration path must be a regular file: {dotenv_path}"
             )
-        if hasattr(os, "fchmod"):
+        # Windows has no POSIX permission bits, and its os.fchmod (Python 3.13+)
+        # fails on this read-only handle, so only POSIX systems tighten the mode.
+        if sys.platform != "win32":
             os.fchmod(file_descriptor, 0o600)
         with os.fdopen(file_descriptor, encoding="utf-8") as config_file:
             file_descriptor = -1
