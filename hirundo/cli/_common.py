@@ -373,6 +373,12 @@ class HirundoCliGroup(TyperGroup):
                 "network connection, or switch hosts with `hirundo change-remote`."
             )
             raise typer.Exit(code=1) from error_value
+        except requests.JSONDecodeError as error_value:
+            _emit_error(
+                f"The Hirundo API host {API_HOST} returned a response that is not "
+                "valid JSON."
+            )
+            raise typer.Exit(code=1) from error_value
         except (HirundoError, CliInputError) as error_value:
             _emit_error(str(error_value))
             raise typer.Exit(code=1) from error_value

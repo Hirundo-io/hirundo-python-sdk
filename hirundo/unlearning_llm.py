@@ -11,6 +11,7 @@ from tqdm.contrib.logging import logging_redirect_tqdm
 
 from hirundo._env import API_HOST
 from hirundo._headers import get_headers
+from hirundo._hirundo_error import InvalidApiResponseError
 from hirundo._http import raise_for_status_with_reason, requests
 from hirundo._llm_pipeline import get_hf_pipeline_for_run_given_model
 from hirundo._llm_sources import LlmSources, LlmSourcesOutput
@@ -461,7 +462,7 @@ class LlmUnlearningRun:
             return run_response_json
         run_id = run_response_json.get("run_id")
         if not run_id:
-            raise ValueError("No run ID returned from launch request")
+            raise InvalidApiResponseError("No run ID returned from launch request")
         return run_id
 
     @staticmethod

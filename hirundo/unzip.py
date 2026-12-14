@@ -21,6 +21,7 @@ from hirundo._dataframe import (
 )
 from hirundo._env import API_HOST
 from hirundo._headers import get_auth_api_version_headers
+from hirundo._hirundo_error import InvalidApiResponseError
 from hirundo._http import raise_for_status_with_reason, requests
 from hirundo._timeouts import DOWNLOAD_READ_TIMEOUT
 from hirundo.dataset_qa_results import (
@@ -298,7 +299,7 @@ def download_and_extract_llm_behavior_eval_zip(
             filenames = zip_file.namelist()
         for required_name in (summary_brief_name, summary_full_name):
             if required_name not in filenames:
-                raise ValueError(
+                raise InvalidApiResponseError(
                     f"Missing {required_name} in LLM behavior eval zip for run {run_id}"
                 )
         summary_brief_df = load_from_zip(zip_file_path, summary_brief_name)
@@ -331,7 +332,7 @@ def download_external_eval_zip(
     summary_brief_name = "responses/summary_brief.csv"
     with zipfile.ZipFile(zip_file_path, "r") as zip_file:
         if summary_brief_name not in zip_file.namelist():
-            raise ValueError(
+            raise InvalidApiResponseError(
                 f"Missing {summary_brief_name} in external evaluation zip for run {run_id}"
             )
 

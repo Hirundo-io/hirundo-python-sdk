@@ -7,7 +7,9 @@ import httpx
 import pytest
 import requests
 import typer
+from hirundo._env import API_HOST
 from hirundo._hirundo_error import HirundoError
+from hirundo._http import requests as sdk_requests
 from hirundo._run_status import RunStatus
 from hirundo._sse_event_data import _parse_sse_payload
 from hirundo.cli import _common as cli_common
@@ -356,6 +358,34 @@ class TestJsonOutput:
         error_message = json.loads(result.stdout)["error"]
         assert "Could not reach the Hirundo API host" in error_message
         assert "secret" not in result.stdout
+
+    @pytest.mark.parametrize(
+        ("response_body", "expected_error"),
+        [
+            (b'{"status": "queued"}', "No run ID returned from launch request"),
+            (
+                b"<html>",
+                f"The Hirundo API host {API_HOST} returned a response that is not "
+                "valid JSON.",
+            ),
+        ],
+    )
+    def test_invalid_launch_response_emits_json(
+        self, response_body, expected_error, monkeypatch
+    ):
+        def launch_response(url: str, **kwargs: Any) -> requests.Response:
+            response = requests.Response()
+            response.status_code = 200
+            response._content = response_body
+            return response
+
+        monkeypatch.setattr("hirundo._env.API_KEY", "test-key")
+        monkeypatch.setattr(sdk_requests, "post", launch_response)
+        result = runner.invoke(
+            app, ["unlearning", "run", "42", "--security", "-o", "json"]
+        )
+        assert result.exit_code == 1, result.output
+        assert json.loads(result.stdout) == {"error": expected_error}
 
     def test_invalid_config_value_emits_json(self, monkeypatch):
         save_api_host_mock = MagicMock()
