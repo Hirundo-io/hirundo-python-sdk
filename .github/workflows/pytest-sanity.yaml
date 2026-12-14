@@ -29,7 +29,7 @@ jobs:
       max-parallel: 2
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11.5", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,7 +53,7 @@ jobs:
           fi
       - name: Set up Python
         if: github.event_name != 'pull_request' && steps.changes.outputs.non_workflow == 'true'
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies on Linux and macOS
@@ -104,13 +104,13 @@ jobs:
       contents: read
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11.5", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Set up Python
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
@@ -118,5 +118,5 @@ jobs:
           uv venv
           source .venv/bin/activate
           uv sync --group dev
-      - name: Run mocked LLM unlearning HTTP tests
-        run: .venv/bin/pytest tests/unlearning-llm/llm_unlearning_http_test.py
+      - name: Run offline SDK regressions
+        run: .venv/bin/pytest tests/unlearning-llm/llm_unlearning_http_test.py tests/string_enum_test.py

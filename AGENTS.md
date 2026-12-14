@@ -33,7 +33,7 @@ Activate the local virtualenv before running any Python/uv commands: `source .ve
 
 ## Coding Style & Naming Conventions
 
-- Python 3.10+ codebase, 4-space indentation, line length 88 (Ruff defaults).
+- Python 3.11.5+ codebase, 4-space indentation, line length 88 (Ruff defaults).
 - Follow Ruff linting rules (`pyproject.toml`), with tests allowing `assert` usage.
 - Prefer descriptive names; avoid short, cryptic identifiers in new code.
 
@@ -50,4 +50,4 @@ Activate the local virtualenv before running any Python/uv commands: `source .ve
 
 ## Security & Configuration Tips
 
-- Supported Python versions: CPython 3.10–3.13.
+- Minimum supported CPython version is 3.11.5. CI tests through CPython 3.14.

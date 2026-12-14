@@ -1,7 +1,7 @@
 import os
 import re
 import sys
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, cast
 from urllib.parse import urlparse
@@ -28,7 +28,7 @@ app = typer.Typer(
 )
 
 
-class RunType(str, Enum):
+class RunType(StrEnum):
     LLM_UNLEARNING = "llm-unlearning"
     LLM_EVALUATION = "llm-evaluation"
     DATASET_QA = "dataset-qa"
