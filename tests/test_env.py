@@ -80,6 +80,8 @@ def test_invalid_api_host_does_not_break_import_or_cli_help(
         if name not in {"HIRUNDO_API_HOST", "API_HOST"}
     }
     environment[host_variable] = api_host
+    # Piped output on Windows defaults to cp1252, which cannot print the help epilog.
+    environment["PYTHONIOENCODING"] = "utf-8"
 
     # A fresh interpreter, since the host is read when `hirundo._env` is imported.
     completed = subprocess.run(
