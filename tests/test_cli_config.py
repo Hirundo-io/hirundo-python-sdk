@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import stat
@@ -198,13 +199,36 @@ def test_upsert_env_uses_access_control_list_instead_of_mode_on_windows(
     _upsert_env(dotenv_path, "HIRUNDO_API_KEY", "secret")
 
     fchmod.assert_not_called()
-    restrict_on_windows.assert_called_once()
-    (restricted_path,) = restrict_on_windows.call_args.args
-    assert restricted_path.parent == tmp_path
+    # Once on the empty copy before writing, and once after python-dotenv
+    # replaced the copy.
+    assert restrict_on_windows.call_count == 2
+    first_path, second_path = (
+        call.args[0] for call in restrict_on_windows.call_args_list
+    )
+    assert first_path == second_path
+    assert first_path.parent == tmp_path
     assert dotenv_values(dotenv_path) == {
         "OTHER_SETTING": "preserved",
         "HIRUNDO_API_KEY": "secret",
     }
+
+
+def test_rewrite_env_restricts_copy_before_writing_to_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".env"
+    dotenv_path.write_text("HIRUNDO_API_KEY='old-secret'\n")
+    copy_contents_when_restricted: list[str] = []
+
+    def record_restrict(path: Path) -> None:
+        copy_contents_when_restricted.append(path.read_text())
+
+    monkeypatch.setattr("hirundo.cli.restrict_to_owner", record_restrict)
+
+    _upsert_env(dotenv_path, "HIRUNDO_API_KEY", "new-secret")
+
+    assert copy_contents_when_restricted[0] == ""
+    assert "new-secret" in copy_contents_when_restricted[-1]
 
 
 def test_upsert_env_updates_symbolic_link_target_securely(tmp_path: Path) -> None:
@@ -443,6 +467,118 @@ def _use_home_config(monkeypatch: pytest.MonkeyPatch, dotenv_path: Path) -> None
     monkeypatch.setattr("hirundo.cli._preferred_env_location", lambda: EnvLocation.HOME)
 
 
+def _fail_to_restrict(path: Path) -> None:
+    raise OSError(50, "The request is not supported")
+
+
+def _files_in(folder: Path) -> list[str]:
+    return sorted(path.name for path in folder.iterdir())
+
+
+@pytest.mark.parametrize("var_name", ["HIRUNDO_API_KEY", "API_KEY"])
+def test_rewrite_env_does_not_write_api_key_when_permissions_cannot_be_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, var_name: str
+) -> None:
+    dotenv_path = tmp_path / ".env"
+    dotenv_path.write_text("OTHER_SETTING='preserved'\n")
+    write_key = Mock()
+    monkeypatch.setattr("hirundo.cli.restrict_to_owner", _fail_to_restrict)
+    monkeypatch.setattr("hirundo.cli.set_key", write_key)
+
+    with pytest.raises(HirundoError, match="was not changed.*not supported"):
+        _upsert_env(dotenv_path, var_name, "secret")
+
+    write_key.assert_not_called()
+    assert dotenv_path.read_text() == "OTHER_SETTING='preserved'\n"
+    assert _files_in(tmp_path) == [".env"]
+
+
+def test_set_api_key_reports_json_error_when_permissions_cannot_be_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    _use_home_config(monkeypatch, dotenv_path)
+    monkeypatch.setattr("hirundo.cli.load_api_key_from_keyring", lambda api_host: None)
+    monkeypatch.setattr(
+        "hirundo.cli.delete_api_key_from_keyring", lambda api_host: False
+    )
+    monkeypatch.setattr("hirundo.cli.restrict_to_owner", _fail_to_restrict)
+
+    result = CliRunner().invoke(
+        app,
+        ["set-api-key", "--api-key", "secret", "--key-storage", "file", "-o", "json"],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "Traceback" not in result.output
+    assert "was not changed" in json.loads(result.stdout)["error"]
+    assert not dotenv_path.exists()
+
+
+def test_change_remote_updates_file_without_api_key_when_permissions_cannot_be_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    dotenv_path.write_text("HIRUNDO_API_HOST='https://old.example.com'\n")
+    _use_home_config(monkeypatch, dotenv_path)
+    monkeypatch.setattr("hirundo.cli.restrict_to_owner", _fail_to_restrict)
+
+    result = CliRunner().invoke(
+        app, ["change-remote", "--api-host", "https://new.example.com"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "contains no API key" in " ".join(result.output.split())
+    assert dotenv_values(dotenv_path) == {"HIRUNDO_API_HOST": "https://new.example.com"}
+    assert _files_in(tmp_path) == [".hirundo.conf"]
+
+
+def test_change_remote_keeps_file_with_api_key_when_permissions_cannot_be_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    previous_config = (
+        "HIRUNDO_API_HOST='https://old.example.com'\nHIRUNDO_API_KEY='secret'\n"
+    )
+    dotenv_path.write_text(previous_config)
+    _use_home_config(monkeypatch, dotenv_path)
+    monkeypatch.setattr("hirundo.cli.restrict_to_owner", _fail_to_restrict)
+
+    result = CliRunner().invoke(
+        app, ["change-remote", "--api-host", "https://new.example.com"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "Traceback" not in result.output
+    assert "hirundo set-api-key --key-storage keyring" in " ".join(
+        result.output.split()
+    )
+    assert dotenv_path.read_text() == previous_config
+    assert _files_in(tmp_path) == [".hirundo.conf"]
+
+
+def test_keyring_save_removes_file_api_key_when_permissions_cannot_be_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    dotenv_path.write_text("HIRUNDO_API_KEY='old-secret'\nOTHER_SETTING='kept'\n")
+    location = EnvLocation.HOME
+    warnings = _capture_warnings(monkeypatch)
+    monkeypatch.setattr(location, "_value_", dotenv_path)
+    monkeypatch.setattr(
+        "hirundo.cli.save_api_key_to_keyring", Mock(return_value="TestKeyring")
+    )
+    monkeypatch.setattr("hirundo.cli.restrict_to_owner", _fail_to_restrict)
+
+    assert (
+        _save_api_key("new-secret", "https://api.hirundo.io", KeyStorage.AUTO, location)
+        == "keyring"
+    )
+
+    assert dotenv_values(dotenv_path) == {"OTHER_SETTING": "kept"}
+    assert any("contains no API key" in message for message in warnings)
+
+
 def test_explicit_file_storage_fails_when_keyring_is_locked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -497,12 +633,44 @@ def test_save_api_key_to_file_fails_when_trusted_keyring_cannot_delete_old_key(
         "hirundo._credentials.keyring.set_password", refuse_new_password
     )
     monkeypatch.setattr("hirundo._credentials.keyring.delete_password", cancel_delete)
+    warnings = _capture_warnings(monkeypatch)
 
     with pytest.raises(HirundoError, match="API key was not saved"):
         _save_api_key("new-secret", account, key_storage, location)
 
     assert passwords == {(KEYRING_SERVICE, account): "old-secret"}
     assert not dotenv_path.exists()
+    # The keyring works but is locked, so saying none is usable would contradict
+    # the error, which asks to unlock it.
+    assert not any("No usable" in message for message in warnings)
+
+
+def test_save_api_key_auto_reports_file_fallback_after_trusted_keyring_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    location = EnvLocation.HOME
+
+    def refuse_new_password(service: str, account: str, password: str) -> None:
+        raise KeyringLocked("Failed to unlock the keyring!")
+
+    monkeypatch.setattr(location, "_value_", dotenv_path)
+    monkeypatch.setattr(
+        "hirundo._credentials.keyring.get_keyring", lambda: TrustedBackend()
+    )
+    monkeypatch.setattr(
+        "hirundo._credentials.keyring.get_password", lambda service, account: None
+    )
+    monkeypatch.setattr(
+        "hirundo._credentials.keyring.set_password", refuse_new_password
+    )
+    warnings = _capture_warnings(monkeypatch)
+
+    _save_api_key("secret", "https://api.hirundo.io", KeyStorage.AUTO, location)
+
+    assert dotenv_values(dotenv_path)["HIRUNDO_API_KEY"] == "secret"
+    assert not any("No usable" in message for message in warnings)
+    assert any("keyring did not save the API key" in message for message in warnings)
 
 
 def test_setup_keeps_previous_host_when_api_key_cannot_be_saved(

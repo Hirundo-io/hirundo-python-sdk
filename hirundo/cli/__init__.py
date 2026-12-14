@@ -12,10 +12,12 @@ from urllib.parse import urlparse
 
 import typer
 from dotenv import dotenv_values, set_key, unset_key
+from rich.markup import escape
 
 from hirundo._credentials import (
     KeyringDeleteError,
     KeyringUnavailableError,
+    KeyringWriteError,
     delete_api_key_from_keyring,
     load_api_key_from_keyring,
     normalize_api_host,
@@ -77,6 +79,10 @@ class RunType(StrEnum):
     EXTERNAL_EVALUATION = "external-evaluation"
 
 
+# Configuration variables that hold the API key; `API_KEY` is the legacy name.
+_API_KEY_NAMES = ("HIRUNDO_API_KEY", "API_KEY")
+
+
 class KeyStorage(StrEnum):
     """Where to save the API key: keyring with file fallback, keyring, or file."""
 
@@ -127,10 +133,58 @@ def _read_secure_config(
     return dotenv_path, file_status, contents
 
 
+def _holds_api_key(contents: str) -> bool:
+    values = dotenv_values(stream=StringIO(contents), interpolate=False)
+    return any(values.get(name) for name in _API_KEY_NAMES)
+
+
+def _try_restrict_to_owner(path: Path) -> OSError | None:
+    try:
+        restrict_to_owner(path)
+    except OSError as permission_error:
+        return permission_error
+    return None
+
+
+def _permission_problem(permission_error: OSError) -> str:
+    return permission_error.strerror or str(permission_error)
+
+
+def _unprotected_api_key_error(
+    dotenv_path: Path, permission_error: OSError
+) -> HirundoError:
+    return HirundoError(
+        f"{dotenv_path} was not changed: access to it could not be limited to your "
+        f"user ({_permission_problem(permission_error)}), and it would contain your "
+        "API key. Run `hirundo set-api-key --key-storage keyring` or set "
+        "HIRUNDO_API_KEY in the environment instead, or keep the file on a drive "
+        "that supports file permissions."
+    )
+
+
 def _rewrite_env(
     dotenv_filepath: str | Path,
     mutation: Callable[[Path], None],
+    *,
+    adds_api_key: bool = False,
 ) -> None:
+    """Edit a copy of a configuration file and replace the file with it.
+
+    The copy is owner-only. When that cannot be set, for example on a drive
+    without file permissions, a file that holds the API key is left unchanged,
+    and any other file is still updated, with a warning.
+
+    Args:
+        dotenv_filepath: Configuration file to update.
+        mutation: Edits the copy at the path it is given.
+        adds_api_key: Whether the mutation writes the API key.
+
+    Raises:
+        HirundoError: The file would hold the API key, and access to it could
+            not be limited to the current user.
+        RuntimeError: Another update is in progress, or the file changed during
+            this one.
+    """
     unresolved_path = Path(dotenv_filepath)
     dotenv_path = unresolved_path.resolve(strict=False)
     lock_path = dotenv_path.with_name(f".{dotenv_path.name}.hirundo.lock")
@@ -147,17 +201,28 @@ def _rewrite_env(
         os.close(lock_descriptor)
         dotenv_path, original_status, contents = _read_secure_config(dotenv_path)
         with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            delete=False,
-            prefix=".hirundo-",
-            dir=dotenv_path.parent,
+            delete=False, prefix=".hirundo-", dir=dotenv_path.parent
         ) as temporary_file:
-            temporary_file.write(contents)
             temporary_path = Path(temporary_file.name)
+        # Restrict the empty copy before writing, so a new API key never sits in
+        # a copy with the folder's permissions. Other edits go ahead if this
+        # fails: the copy then holds no more than the original file, and the
+        # check after the edit decides whether it may replace the original.
+        permission_error = _try_restrict_to_owner(temporary_path)
+        if permission_error is not None and adds_api_key:
+            raise _unprotected_api_key_error(dotenv_path, permission_error)
+        temporary_path.write_text(contents, encoding="utf-8")
         mutation(temporary_path)
-        # The mutation may replace the file, so restrict the version that is kept.
-        restrict_to_owner(temporary_path)
+        # python-dotenv replaces the file it edits, so restrict the version kept.
+        permission_error = _try_restrict_to_owner(temporary_path)
+        if permission_error is not None:
+            if _holds_api_key(temporary_path.read_text(encoding="utf-8")):
+                raise _unprotected_api_key_error(dotenv_path, permission_error)
+            warn(
+                f"Access to [bold]{escape(str(dotenv_path))}[/bold] could not be "
+                f"limited to your user ({_permission_problem(permission_error)}). "
+                "It contains no API key, so it was updated anyway."
+            )
         _, current_status, current_contents = _read_secure_config(dotenv_path)
         if (
             (original_status is None) != (current_status is None)
@@ -187,7 +252,7 @@ def _upsert_env(dotenv_filepath: str | Path, var_name: str, var_value: str) -> N
     def set_value(temporary_path: Path) -> None:
         set_key(temporary_path, var_name, var_value, quote_mode="always")
 
-    _rewrite_env(dotenv_filepath, set_value)
+    _rewrite_env(dotenv_filepath, set_value, adds_api_key=var_name in _API_KEY_NAMES)
 
 
 def _preferred_env_location() -> EnvLocation:
@@ -350,21 +415,27 @@ def _save_api_key(
     key_storage: KeyStorage,
     env_location: EnvLocation | None = None,
 ) -> str:
+    keyring_refused = False
     if key_storage is not KeyStorage.FILE:
         try:
             backend_name = save_api_key_to_keyring(api_host, api_key)
-        except KeyringUnavailableError:
+        except KeyringUnavailableError as keyring_error:
             if key_storage is KeyStorage.KEYRING:
                 raise typer.BadParameter(
                     "No usable operating-system keyring is available. Use "
                     "HIRUNDO_API_KEY for non-interactive environments or select "
                     "--key-storage file."
                 ) from None
-            warn(
-                "No usable operating-system keyring is available; falling back "
-                "to a private configuration file. For CI, containers, SSH "
-                "sessions, and headless servers, prefer HIRUNDO_API_KEY."
-            )
+            # A trusted keyring that refused, e.g. while locked, may still hold an
+            # older key, so the file save below may stop and ask to unlock it.
+            # Only announce the fallback once the file has the key.
+            keyring_refused = isinstance(keyring_error, KeyringWriteError)
+            if not keyring_refused:
+                warn(
+                    "No usable operating-system keyring is available; falling "
+                    "back to a private configuration file. For CI, containers, "
+                    "SSH sessions, and headless servers, prefer HIRUNDO_API_KEY."
+                )
         else:
             location = env_location or _preferred_env_location()
             _remove_env_key(location.value, "HIRUNDO_API_KEY")
@@ -374,7 +445,13 @@ def _save_api_key(
             )
             return "keyring"
 
-    return _save_api_key_to_file(api_key, api_host, env_location)
+    location = _save_api_key_to_file(api_key, api_host, env_location)
+    if keyring_refused:
+        warn(
+            "The operating-system keyring did not save the API key, so it was "
+            f"saved to [bold]{location}[/bold] instead."
+        )
+    return location
 
 
 def _report_api_host_saved(saved_to: str) -> str:

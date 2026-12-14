@@ -19,6 +19,13 @@ class KeyringUnavailableError(RuntimeError):
     """Raised when the operating system has no usable credential store."""
 
 
+class KeyringWriteError(KeyringUnavailableError):
+    """Raised when a usable credential store refuses to save a credential.
+
+    For example, the keyring is locked and the user did not unlock it.
+    """
+
+
 class KeyringDeleteError(RuntimeError):
     """Raised when a usable credential store fails to remove a stored credential."""
 
@@ -119,12 +126,17 @@ def save_api_key_to_keyring(api_host: str, api_key: str) -> str:
 
     Returns:
         The selected keyring backend's display name.
+
+    Raises:
+        KeyringUnavailableError: The operating system has no usable keyring.
+        KeyringWriteError: The keyring is usable but refused to save the key, for
+            example because it is locked.
     """
     backend = _require_keyring_backend()
     try:
         keyring.set_password(KEYRING_SERVICE, normalize_api_host(api_host), api_key)
     except Exception as error:
-        raise KeyringUnavailableError from error
+        raise KeyringWriteError from error
     return type(backend).__name__
 
 

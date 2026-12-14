@@ -13,25 +13,6 @@ _DACL_SECURITY_INFORMATION = 0x00000004
 _PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
 
 
-def restrict_to_owner(path: Path) -> None:
-    """Allow only the current user to read or write a file.
-
-    POSIX systems get mode 0600. On Windows, `chmod` only toggles the read-only
-    flag, so the file instead gets a protected access-control list that grants
-    the current user full control and drops every inherited entry.
-
-    Args:
-        path: File to restrict.
-
-    Raises:
-        OSError: The permissions could not be changed.
-    """
-    if sys.platform == "win32":
-        _restrict_to_current_user_on_windows(path)
-    else:
-        path.chmod(0o600)
-
-
 def current_user_sid() -> str:
     """Return the current Windows user's security identifier, e.g. `S-1-5-21-…`.
 
@@ -177,3 +158,22 @@ def _restrict_to_current_user_on_windows(path: Path) -> None:
             raise ctypes.WinError(status)
     finally:
         kernel32.LocalFree(security_descriptor)
+
+
+def restrict_to_owner(path: Path) -> None:
+    """Allow only the current user to read or write a file.
+
+    POSIX systems get mode 0600. On Windows, `chmod` only toggles the read-only
+    flag, so the file instead gets a protected access-control list that grants
+    the current user full control and drops every inherited entry.
+
+    Args:
+        path: File to restrict.
+
+    Raises:
+        OSError: The permissions could not be changed.
+    """
+    if sys.platform == "win32":
+        _restrict_to_current_user_on_windows(path)
+    else:
+        path.chmod(0o600)
