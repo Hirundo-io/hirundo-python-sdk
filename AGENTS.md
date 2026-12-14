@@ -15,7 +15,7 @@ Activate the local virtualenv before running any Python/uv commands: `source .ve
 
 ## Project Structure & Module Organization
 
-- `hirundo/` holds the SDK source (CLI entry point is `hirundo.cli:app`).
+- `hirundo/` holds the SDK source (CLI entry point is `hirundo.cli:main`).
 - `tests/` contains pytest-based test coverage.
 - `docs/` and `source/` contain Sphinx documentation assets.
 - `notebooks/` and `on_prem_test_notebook.ipynb` provide example workflows.
