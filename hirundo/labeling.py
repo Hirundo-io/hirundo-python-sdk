@@ -1,6 +1,6 @@
 import typing
 from abc import ABC
-from enum import Enum
+from enum import StrEnum
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -30,7 +30,7 @@ class HirundoCSV(Metadata, frozen=True):
     """
 
 
-class MultimodalModalityType(str, Enum):
+class MultimodalModalityType(StrEnum):
     VISION = "VISION"
     RADAR = "RADAR"
     TABULAR = "TABULAR"

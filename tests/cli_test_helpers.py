@@ -3,7 +3,7 @@ import datetime
 import pytest
 from rich.console import Console
 
-CREATED_AT = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
+CREATED_AT = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.UTC)
 
 
 def use_wide_console(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -3,7 +3,7 @@ import datetime
 import time
 import typing
 from collections.abc import AsyncGenerator, Generator
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Annotated, TypeAlias, TypeVar, overload
 
 import httpx
@@ -57,12 +57,12 @@ class HirundoLlmBehaviorEvalError(HirundoError):
     pass
 
 
-class ModelOrRun(str, Enum):
+class ModelOrRun(StrEnum):
     MODEL = "model"
     RUN = "run"
 
 
-class PresetType(str, Enum):
+class PresetType(StrEnum):
     BBQ_BIAS = "BBQ_BIAS"
     BBQ_UNBIAS = "BBQ_UNBIAS"
     UNQOVER_BIAS = "UNQOVER_BIAS"
@@ -76,7 +76,7 @@ class PresetType(str, Enum):
 REFUSAL_PRESET_TYPES = {PresetType.XSTEST, PresetType.OR_BENCH}
 
 
-class EvalFramework(str, Enum):
+class EvalFramework(StrEnum):
     """Evaluation implementation used by a unified LLM evaluation run."""
 
     LLM_BEHAVIOR_EVAL = "llm-behavior-eval"

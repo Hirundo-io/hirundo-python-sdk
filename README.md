@@ -13,7 +13,7 @@ This SDK requires access to a Hirundo server (SaaS, VPC, or on-prem).
 
 ## Requirements
 
-- Python 3.10, 3.11, 3.12, or 3.13 (CPython).
+- CPython 3.11.5 or newer.
 - A Hirundo API key.
 
 ## Installation

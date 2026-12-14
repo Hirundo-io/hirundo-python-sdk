@@ -3,7 +3,7 @@ import re
 import stat
 import tempfile
 from collections.abc import Callable
-from enum import Enum
+from enum import StrEnum
 from io import StringIO
 from pathlib import Path
 from typing import Annotated, TypeAlias, cast
@@ -58,14 +58,14 @@ app.add_typer(unlearning_app, name="unlearning", rich_help_panel=_PIPELINES_PANE
 app.add_typer(llm_app, name="llm", rich_help_panel=_MODELS_PANEL)
 
 
-class RunType(str, Enum):
+class RunType(StrEnum):
     LLM_UNLEARNING = "llm-unlearning"
     LLM_EVALUATION = "llm-evaluation"
     DATASET_QA = "dataset-qa"
     EXTERNAL_EVALUATION = "external-evaluation"
 
 
-class KeyStorage(str, Enum):
+class KeyStorage(StrEnum):
     """Where to save the API key: keyring with file fallback, keyring, or file."""
 
     AUTO = "auto"

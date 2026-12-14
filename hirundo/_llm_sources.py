@@ -1,10 +1,10 @@
-from enum import Enum
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
 
-class ModelSourceType(str, Enum):
+class ModelSourceType(StrEnum):
     HUGGINGFACE_TRANSFORMERS = "huggingface_transformers"
     LOCAL_TRANSFORMERS = "local_transformers"
 
