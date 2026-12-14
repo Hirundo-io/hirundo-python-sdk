@@ -1,6 +1,7 @@
 from typing import Annotated
 
 import typer
+from pydantic import BaseModel
 
 from hirundo._llm_sources import HuggingFaceTransformersModelOutput, LlmSourcesOutput
 from hirundo.cli._common import (
@@ -19,6 +20,16 @@ def _source_label(model_source: LlmSourcesOutput) -> str:
     if isinstance(model_source, HuggingFaceTransformersModelOutput):
         return model_source.model_name
     return model_source.local_path
+
+
+class LlmSummary(BaseModel):
+    """One row of the LLM listing."""
+
+    id: int
+    name: str
+    source_type: str
+    source: str
+    created_at: str
 
 
 @llm_app.command("list", epilog=hirundo_epilog)
@@ -43,13 +54,13 @@ def llm_list(
 
     llm_models = LlmModel.list(organization_id=organization_id)
     items = [
-        {
-            "id": llm_model.id,
-            "name": llm_model.model_name,
-            "source_type": llm_model.model_source.type.value,
-            "source": _source_label(llm_model.model_source),
-            "created_at": llm_model.created_at.isoformat(),
-        }
+        LlmSummary(
+            id=llm_model.id,
+            name=llm_model.model_name,
+            source_type=llm_model.model_source.type.value,
+            source=_source_label(llm_model.model_source),
+            created_at=llm_model.created_at.isoformat(),
+        )
         for llm_model in llm_models
     ]
     emit_rows(

@@ -2,11 +2,11 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from enum import StrEnum
 from io import StringIO
 from pathlib import Path
-from typing import Annotated, Any, TypeAlias, cast
+from typing import Annotated, TypeAlias
 from urllib.parse import urlparse
 
 import typer
@@ -22,13 +22,16 @@ from hirundo._credentials import (
 )
 from hirundo._env import API_HOST, EnvLocation
 from hirundo.cli._common import (
+    RUN_COLUMNS,
+    CliInputError,
     OutputFormat,
     OutputOption,
+    RunRecord,
+    RunSummary,
     check_and_emit_run,
     docs,
     emit_if_json,
     emit_rows,
-    enum_or_raw_value,
     error,
     hirundo_epilog,
     make_app,
@@ -36,7 +39,11 @@ from hirundo.cli._common import (
     success,
     warn,
 )
-from hirundo.cli.dataset_qa import dataset_qa_app
+from hirundo.cli.dataset_qa import (
+    DATASET_QA_RUN_COLUMNS,
+    DatasetQaRunSummary,
+    dataset_qa_app,
+)
 from hirundo.cli.eval import eval_app
 from hirundo.cli.llm import llm_app
 from hirundo.cli.unlearning import unlearning_app
@@ -83,7 +90,7 @@ def _validate_env_value(var_name: str, var_value: str) -> None:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", var_name) is None:
         raise ValueError(f"Invalid environment variable name: {var_name!r}")
     if any(character in var_value for character in ("\r", "\n", "\0")):
-        raise ValueError(f"{var_name} must not contain line breaks or null bytes")
+        raise CliInputError(f"{var_name} must not contain line breaks or null bytes")
 
 
 def _read_secure_config(
@@ -99,7 +106,7 @@ def _read_secure_config(
     try:
         file_status = os.fstat(file_descriptor)
         if not stat.S_ISREG(file_status.st_mode):
-            raise ValueError(
+            raise CliInputError(
                 f"Configuration path must be a regular file: {dotenv_path}"
             )
         if hasattr(os, "fchmod"):
@@ -483,6 +490,24 @@ def check_run(
         print(results)
 
 
+def _list_run_records(run_type: RunType) -> Sequence[RunRecord]:
+    """List the runs of one type that has no type-specific columns."""
+    if run_type is RunType.LLM_UNLEARNING:
+        from hirundo.unlearning_llm import LlmUnlearningRun
+
+        return LlmUnlearningRun.list()
+    from hirundo.llm_behavior_eval import EvalFramework, LlmBehaviorEval
+
+    eval_runs = LlmBehaviorEval.list_runs()
+    if run_type is RunType.LLM_EVALUATION:
+        return eval_runs
+    return [
+        run_record
+        for run_record in eval_runs
+        if run_record.framework is EvalFramework.INSPECT_EVALS
+    ]
+
+
 @app.command("list-runs", epilog=hirundo_epilog, rich_help_panel=_RUNS_PANEL)
 def list_runs(
     run_type: Annotated[
@@ -495,55 +520,26 @@ def list_runs(
     List all runs available.
     """
     set_output_format(output)
-    if run_type is RunType.LLM_UNLEARNING:
-        from hirundo.unlearning_llm import LlmUnlearningRun
-
-        runs = LlmUnlearningRun.list()
-    elif run_type is RunType.LLM_EVALUATION:
-        from hirundo.llm_behavior_eval import LlmBehaviorEval
-
-        runs = LlmBehaviorEval.list_runs()
-    elif run_type is RunType.DATASET_QA:
+    if run_type is RunType.DATASET_QA:
         from hirundo.dataset_qa import QADataset
 
-        runs = QADataset.list_runs()
-    else:
-        from hirundo.llm_behavior_eval import EvalFramework, LlmBehaviorEval
-
-        runs = [
-            run_record
-            for run_record in LlmBehaviorEval.list_runs()
-            if run_record.framework is EvalFramework.INSPECT_EVALS
-        ]
-
-    columns = [
-        ("Name", "name"),
-        ("Run ID", "run_id"),
-        ("Status", "status"),
-        ("Created At", "created_at"),
-    ]
-    items: list[dict[str, Any]] = []
-    for run_record in runs:
-        item: dict[str, Any] = {
-            "name": str(run_record.name),
-            "run_id": str(run_record.run_id),
-            "status": enum_or_raw_value(run_record.status),
-            "created_at": run_record.created_at.isoformat(),
-        }
-        if run_type is RunType.DATASET_QA:
-            from hirundo.dataset_qa import DataQARunOut
-
-            dataset_qa_run = cast("DataQARunOut", run_record)
-            item["run_args"] = (
-                dataset_qa_run.run_args.model_dump(mode="json")
-                if dataset_qa_run.run_args
-                else None
-            )
-        items.append(item)
-
-    if run_type is RunType.DATASET_QA:
-        columns.append(("Run Args", "run_args"))
-    emit_rows("Runs:", columns, items)
+        emit_rows(
+            "Runs:",
+            DATASET_QA_RUN_COLUMNS,
+            [
+                DatasetQaRunSummary.from_dataset_qa_run(run_record)
+                for run_record in QADataset.list_runs()
+            ],
+        )
+        return
+    emit_rows(
+        "Runs:",
+        RUN_COLUMNS,
+        [
+            RunSummary.from_run_record(run_record)
+            for run_record in _list_run_records(run_type)
+        ],
+    )
 
 
 def main() -> None:

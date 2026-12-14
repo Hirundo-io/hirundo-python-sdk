@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Self
 
 import typer
 
@@ -6,6 +6,7 @@ from hirundo.cli._common import (
     ArchivedOption,
     OutputFormat,
     OutputOption,
+    RunSummary,
     WaitOption,
     check_and_emit_run,
     emit_rows,
@@ -21,8 +22,32 @@ from hirundo.cli._common import (
     validate_run_id,
     wait_and_emit_run,
 )
-from hirundo.llm_behavior_eval import PresetType
+from hirundo.llm_behavior_eval import EvalRunRecord, PresetType
 from hirundo.llm_bias_type import BBQBiasType, UnqoverBiasType
+
+
+class EvalRunSummary(RunSummary):
+    """One row of an evaluation run listing, with its framework and preset."""
+
+    framework: str | None
+    preset: str | None
+
+    @classmethod
+    def from_eval_run(cls, run_record: EvalRunRecord) -> Self:
+        """Summarize an evaluation run for list output.
+
+        Args:
+            run_record: Run returned by ``LlmBehaviorEval.list_runs``.
+
+        Returns:
+            The run's name, ID, status, framework, preset and creation time.
+        """
+        return cls(
+            **RunSummary.from_run_record(run_record).model_dump(),
+            framework=enum_or_raw_value(run_record.framework),
+            preset=enum_or_raw_value(run_record.preset_type),
+        )
+
 
 eval_app = make_app("eval", "Launch and monitor LLM behavior evaluation runs.")
 
@@ -119,17 +144,6 @@ def eval_list(
     from hirundo.llm_behavior_eval import LlmBehaviorEval
 
     run_records = LlmBehaviorEval.list_runs(archived=archived)
-    items = [
-        {
-            "run_id": str(run_record.run_id),
-            "name": str(run_record.name),
-            "status": enum_or_raw_value(run_record.status),
-            "framework": enum_or_raw_value(run_record.framework),
-            "preset": enum_or_raw_value(run_record.preset_type),
-            "created_at": run_record.created_at.isoformat(),
-        }
-        for run_record in run_records
-    ]
     emit_rows(
         "Eval Runs:",
         [
@@ -140,7 +154,7 @@ def eval_list(
             ("Preset", "preset"),
             ("Created At", "created_at"),
         ],
-        items,
+        [EvalRunSummary.from_eval_run(run_record) for run_record in run_records],
     )
 
 

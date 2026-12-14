@@ -3,13 +3,14 @@ from typing import Annotated
 import typer
 
 from hirundo.cli._common import (
+    RUN_COLUMNS,
     ArchivedOption,
     OutputFormat,
     OutputOption,
+    RunSummary,
     WaitOption,
     check_and_emit_run,
     emit_rows,
-    enum_or_raw_value,
     hirundo_epilog,
     make_app,
     report_run_started,
@@ -117,24 +118,10 @@ def unlearning_list(
     from hirundo.unlearning_llm import LlmUnlearningRun
 
     run_records = LlmUnlearningRun.list(archived=archived)
-    items = [
-        {
-            "name": str(run_record.name),
-            "run_id": str(run_record.run_id),
-            "status": enum_or_raw_value(run_record.status),
-            "created_at": run_record.created_at.isoformat(),
-        }
-        for run_record in run_records
-    ]
     emit_rows(
         "Unlearning Runs:",
-        [
-            ("Name", "name"),
-            ("Run ID", "run_id"),
-            ("Status", "status"),
-            ("Created At", "created_at"),
-        ],
-        items,
+        RUN_COLUMNS,
+        [RunSummary.from_run_record(run_record) for run_record in run_records],
     )
 
 
