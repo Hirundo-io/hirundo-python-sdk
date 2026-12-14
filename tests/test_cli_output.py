@@ -1,15 +1,18 @@
 import json
-from unittest.mock import MagicMock, patch
+from collections.abc import Iterator
+from typing import Any
+from unittest.mock import MagicMock
 
+import httpx
 import pytest
+import requests
 import typer
-from hirundo import _cli_common
-from hirundo._cli_common import OutputFormat, run_payload, set_output_format
 from hirundo._hirundo_error import HirundoError
-from hirundo._http import requests
 from hirundo._run_status import RunStatus
 from hirundo._sse_event_data import _parse_sse_payload
+from hirundo.cli import _common as cli_common
 from hirundo.cli import app
+from hirundo.cli._common import OutputFormat, run_payload, set_output_format
 from typer import _click as click
 from typer.core import TyperGroup
 from typer.testing import CliRunner
@@ -18,10 +21,33 @@ runner = CliRunner()
 
 
 @pytest.fixture(autouse=True)
-def _reset_output_format():
+def _reset_output_format() -> Iterator[None]:
     set_output_format(OutputFormat.text)
     yield
     set_output_format(OutputFormat.text)
+
+
+def _mock_sdk(monkeypatch: pytest.MonkeyPatch, target: str) -> MagicMock:
+    """Replace an SDK class the CLI imports lazily with a mock and return it."""
+    sdk_mock = MagicMock()
+    monkeypatch.setattr(target, sdk_mock)
+    return sdk_mock
+
+
+def _mock_dataset_qa(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    return _mock_sdk(monkeypatch, "hirundo.dataset_qa.QADataset")
+
+
+def _http_error(status_code: int, reason: str) -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = status_code
+    response.reason = reason
+    response.url = "https://api.example.test/dataset-qa/run/42"
+    try:
+        response.raise_for_status()
+    except requests.HTTPError as http_error:
+        return http_error
+    raise AssertionError(f"Expected HTTP {status_code} to raise")
 
 
 class TestRunPayload:
@@ -44,33 +70,35 @@ class TestRunPayload:
 
 
 class TestJsonOutput:
-    def test_run_no_wait_emits_clean_json(self):
-        with patch("hirundo.dataset_qa.QADataset") as dataset_qa_mock:
-            dataset_qa_mock.launch_qa_run.return_value = "run-abc"
-            result = runner.invoke(
-                app, ["dataset-qa", "run", "42", "--no-wait", "-o", "json"]
-            )
+    def test_run_no_wait_emits_clean_json(self, monkeypatch):
+        dataset_qa_mock = _mock_dataset_qa(monkeypatch)
+        dataset_qa_mock.launch_qa_run.return_value = "run-abc"
+        result = runner.invoke(
+            app, ["dataset-qa", "run", "42", "--no-wait", "-o", "json"]
+        )
         assert result.exit_code == 0
         assert json.loads(result.stdout) == {
             "run_id": "run-abc",
             "cached_zip_path": None,
         }
 
-    def test_unlearning_bias_uses_current_behavior_model(self):
-        with patch("hirundo.unlearning_llm.LlmUnlearningRun") as unlearning_run_mock:
-            unlearning_run_mock.launch.return_value = "run-bias"
-            result = runner.invoke(
-                app,
-                [
-                    "unlearning",
-                    "run",
-                    "42",
-                    "--bias",
-                    "--no-wait",
-                    "-o",
-                    "json",
-                ],
-            )
+    def test_unlearning_bias_uses_current_behavior_model(self, monkeypatch):
+        unlearning_run_mock = _mock_sdk(
+            monkeypatch, "hirundo.unlearning_llm.LlmUnlearningRun"
+        )
+        unlearning_run_mock.launch.return_value = "run-bias"
+        result = runner.invoke(
+            app,
+            [
+                "unlearning",
+                "run",
+                "42",
+                "--bias",
+                "--no-wait",
+                "-o",
+                "json",
+            ],
+        )
         assert result.exit_code == 0
         assert json.loads(result.stdout) == {
             "run_id": "run-bias",
@@ -83,34 +111,38 @@ class TestJsonOutput:
         ("behavior_flag", "expected_type"),
         [("--security", "SECURITY"), ("--refusal", "REFUSAL")],
     )
-    def test_unlearning_supports_flag_behaviors(self, behavior_flag, expected_type):
-        with patch("hirundo.unlearning_llm.LlmUnlearningRun") as unlearning_run_mock:
-            unlearning_run_mock.launch.return_value = "run-behavior"
-            result = runner.invoke(
-                app,
-                [
-                    "unlearning",
-                    "run",
-                    "42",
-                    behavior_flag,
-                    "--no-wait",
-                    "-o",
-                    "json",
-                ],
-            )
+    def test_unlearning_supports_flag_behaviors(
+        self, behavior_flag, expected_type, monkeypatch
+    ):
+        unlearning_run_mock = _mock_sdk(
+            monkeypatch, "hirundo.unlearning_llm.LlmUnlearningRun"
+        )
+        unlearning_run_mock.launch.return_value = "run-behavior"
+        result = runner.invoke(
+            app,
+            [
+                "unlearning",
+                "run",
+                "42",
+                behavior_flag,
+                "--no-wait",
+                "-o",
+                "json",
+            ],
+        )
         assert result.exit_code == 0
         run_info = unlearning_run_mock.launch.call_args.args[1]
         assert run_info.target_behaviors[0].type == expected_type
 
-    def test_list_emits_json_array(self):
+    def test_list_emits_json_array(self, monkeypatch):
         run_record = MagicMock(
             name="dataset", run_id="r1", status="COMPLETED", run_args=None
         )
         run_record.name = "dataset"
         run_record.created_at.isoformat.return_value = "2026-05-31T00:00:00"
-        with patch("hirundo.dataset_qa.QADataset") as dataset_qa_mock:
-            dataset_qa_mock.list_runs.return_value = [run_record]
-            result = runner.invoke(app, ["dataset-qa", "list", "-o", "json"])
+        dataset_qa_mock = _mock_dataset_qa(monkeypatch)
+        dataset_qa_mock.list_runs.return_value = [run_record]
+        result = runner.invoke(app, ["dataset-qa", "list", "-o", "json"])
         assert result.exit_code == 0
         assert json.loads(result.stdout) == [
             {
@@ -123,24 +155,22 @@ class TestJsonOutput:
         ]
         assert result.stderr == ""
 
-    def test_list_serializes_status_enum_value(self):
+    def test_list_serializes_status_enum_value(self, monkeypatch):
         run_record = MagicMock(
             name="dataset", run_id="r1", status=RunStatus.SUCCESS, run_args=None
         )
         run_record.name = "dataset"
         run_record.created_at.isoformat.return_value = "2026-05-31T00:00:00"
-        with patch("hirundo.dataset_qa.QADataset") as dataset_qa_mock:
-            dataset_qa_mock.list_runs.return_value = [run_record]
-            result = runner.invoke(app, ["dataset-qa", "list", "-o", "json"])
+        dataset_qa_mock = _mock_dataset_qa(monkeypatch)
+        dataset_qa_mock.list_runs.return_value = [run_record]
+        result = runner.invoke(app, ["dataset-qa", "list", "-o", "json"])
         assert json.loads(result.stdout)[0]["status"] == "SUCCESS"
 
-    def test_check_emits_clean_json(self):
+    def test_check_emits_clean_json(self, monkeypatch):
         check_results = MagicMock(cached_zip_path="cache/run-abc.zip")
-        with patch("hirundo.dataset_qa.QADataset") as dataset_qa_mock:
-            dataset_qa_mock.check_run_by_id.return_value = check_results
-            result = runner.invoke(
-                app, ["dataset-qa", "check", "run-abc", "-o", "json"]
-            )
+        dataset_qa_mock = _mock_dataset_qa(monkeypatch)
+        dataset_qa_mock.check_run_by_id.return_value = check_results
+        result = runner.invoke(app, ["dataset-qa", "check", "run-abc", "-o", "json"])
         assert result.exit_code == 0
         assert json.loads(result.stdout) == {
             "run_id": "run-abc",
@@ -148,21 +178,22 @@ class TestJsonOutput:
         }
         assert "Dataset QA Runs" not in result.stderr
 
-    def test_sdk_error_emits_json_error_and_exits_1(self):
-        with patch("hirundo.dataset_qa.QADataset") as dataset_qa_mock:
-            dataset_qa_mock.launch_qa_run.side_effect = HirundoError("boom")
-            result = runner.invoke(app, ["dataset-qa", "run", "42", "-o", "json"])
+    def test_sdk_error_emits_json_error_and_exits_1(self, monkeypatch):
+        dataset_qa_mock = _mock_dataset_qa(monkeypatch)
+        dataset_qa_mock.launch_qa_run.side_effect = HirundoError("boom")
+        result = runner.invoke(app, ["dataset-qa", "run", "42", "-o", "json"])
         assert result.exit_code == 1
         assert json.loads(result.stdout) == {"error": "boom"}
         assert result.stderr == ""
 
-    def test_malformed_sse_does_not_expose_event_data(self):
+    def test_malformed_sse_does_not_expose_event_data(self, monkeypatch):
         sentinel = "sse-secret-credential"
-        with patch("hirundo.dataset_qa.QADataset") as dataset_qa_mock:
-            dataset_qa_mock.launch_qa_run.side_effect = lambda *_args, **_kwargs: (
-                _parse_sse_payload('{"data":{"token":"' + sentinel + '"}}')
-            )
-            result = runner.invoke(app, ["dataset-qa", "run", "42", "-o", "json"])
+        # Parse outside the CLI runner, whose streams pytest's live logging closes.
+        with pytest.raises(HirundoError) as parse_error:
+            _parse_sse_payload('{"data":{"token":"' + sentinel + '"}}')
+        dataset_qa_mock = _mock_dataset_qa(monkeypatch)
+        dataset_qa_mock.launch_qa_run.side_effect = parse_error.value
+        result = runner.invoke(app, ["dataset-qa", "run", "42", "-o", "json"])
         assert result.exit_code == 1
         assert json.loads(result.stdout) == {
             "error": "Invalid SSE payload received from the API."
@@ -186,13 +217,15 @@ class TestJsonOutput:
             ),
         ],
     )
-    def test_json_preflight_accepts_supplied_options(self, command, option_arguments):
-        with (
-            patch("hirundo.cli._save_api_key"),
-            patch("hirundo.cli._save_api_host"),
-        ):
-            result = runner.invoke(app, [command, *option_arguments, "-o", "json"])
-        assert result.exit_code == 0
+    def test_json_preflight_accepts_supplied_options(
+        self, command, option_arguments, monkeypatch
+    ):
+        monkeypatch.setattr("hirundo.cli._save_api_key", MagicMock(return_value=".env"))
+        monkeypatch.setattr("hirundo.cli.upsert_env", MagicMock(return_value="DOTENV"))
+        monkeypatch.setattr("hirundo.cli._read_env_value", MagicMock(return_value=None))
+        result = runner.invoke(app, [command, *option_arguments, "-o", "json"])
+        assert result.exit_code == 0, result.output
+        assert set(json.loads(result.stdout).values()) == {".env"}
 
     def test_key_storage_value_does_not_mask_missing_key(self):
         result = runner.invoke(
@@ -203,35 +236,60 @@ class TestJsonOutput:
             "error": "Missing required value for set-api-key in JSON mode."
         }
 
-    def test_http_error_emits_safe_json(self):
-        sdk_error = requests.HTTPError("token=secret upstream detail")
-        with patch("hirundo.dataset_qa.QADataset") as dataset_qa_mock:
-            dataset_qa_mock.launch_qa_run.side_effect = sdk_error
-            result = runner.invoke(app, ["dataset-qa", "run", "42", "-o", "json"])
+    def test_http_error_emits_status_and_hint_as_json(self, monkeypatch):
+        dataset_qa_mock = _mock_dataset_qa(monkeypatch)
+        dataset_qa_mock.launch_qa_run.side_effect = _http_error(404, "Not Found")
+        result = runner.invoke(app, ["dataset-qa", "run", "42", "-o", "json"])
         assert result.exit_code == 1
-        assert json.loads(result.stdout) == {"error": "HTTP request failed."}
-        assert "secret" not in result.stdout
+        error_message = json.loads(result.stdout)["error"]
+        assert "404 Client Error: Not Found" in error_message
+        assert "Check the run ID" in error_message
 
     @pytest.mark.parametrize(
-        "transport_error", [requests.ConnectionError, requests.Timeout]
+        "transport_error",
+        [requests.ConnectionError, requests.Timeout, httpx.ConnectError],
     )
-    def test_transport_error_emits_safe_json(self, transport_error):
-        with patch("hirundo.dataset_qa.QADataset") as dataset_qa_mock:
-            dataset_qa_mock.launch_qa_run.side_effect = transport_error("secret detail")
-            result = runner.invoke(
-                app, ["dataset-qa", "run", "42", "--no-wait", "-o", "json"]
-            )
+    def test_transport_error_emits_safe_json(self, transport_error, monkeypatch):
+        dataset_qa_mock = _mock_dataset_qa(monkeypatch)
+        dataset_qa_mock.launch_qa_run.side_effect = transport_error("secret detail")
+        result = runner.invoke(
+            app, ["dataset-qa", "run", "42", "--no-wait", "-o", "json"]
+        )
 
         assert result.exit_code == 1
-        assert json.loads(result.stdout) == {
-            "error": "Could not connect to the Hirundo API."
-        }
+        error_message = json.loads(result.stdout)["error"]
+        assert "Could not reach the Hirundo API host" in error_message
         assert "secret" not in result.stdout
 
-    def test_value_error_emits_json(self):
-        with patch("hirundo.dataset_qa.QADataset") as dataset_qa_mock:
-            dataset_qa_mock.launch_qa_run.side_effect = ValueError("missing run ID")
-            result = runner.invoke(app, ["dataset-qa", "run", "42", "-o", "json"])
+    @pytest.mark.parametrize("command_group", ["dataset-qa", "unlearning", "eval"])
+    def test_check_connection_error_emits_json(self, command_group, monkeypatch):
+        from hirundo.llm_behavior_eval import EvalFramework, LlmBehaviorEval
+
+        def refuse_connection(
+            transport: httpx.HTTPTransport, request: httpx.Request
+        ) -> httpx.Response:
+            raise httpx.ConnectError("secret detail", request=request)
+
+        def behavior_eval_run_info(run_id: str) -> Any:
+            return MagicMock(framework=EvalFramework.LLM_BEHAVIOR_EVAL)
+
+        monkeypatch.setattr("hirundo._env.API_KEY", "test-key")
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", refuse_connection)
+        monkeypatch.setattr(
+            LlmBehaviorEval, "get_run_info_by_id", behavior_eval_run_info
+        )
+
+        result = runner.invoke(app, [command_group, "check", "run-abc", "-o", "json"])
+
+        assert result.exit_code == 1, result.output
+        error_message = json.loads(result.stdout)["error"]
+        assert "Could not reach the Hirundo API host" in error_message
+        assert "secret" not in result.stdout
+
+    def test_value_error_emits_json(self, monkeypatch):
+        dataset_qa_mock = _mock_dataset_qa(monkeypatch)
+        dataset_qa_mock.launch_qa_run.side_effect = ValueError("missing run ID")
+        result = runner.invoke(app, ["dataset-qa", "run", "42", "-o", "json"])
         assert result.exit_code == 1
         assert json.loads(result.stdout) == {"error": "missing run ID"}
 
@@ -275,17 +333,16 @@ class TestJsonOutput:
             "error": "Missing required value for set-api-key in JSON mode."
         }
 
-    def test_malformed_json_help_uses_json_error_boundary(self, capsys):
+    def test_malformed_json_help_uses_json_error_boundary(self, capsys, monkeypatch):
+        def reject_help_arguments(*args: Any, **kwargs: Any) -> None:
+            raise click.exceptions.UsageError("Malformed help arguments.")
+
         command = typer.main.get_command(app)
-        with patch.object(
-            TyperGroup,
-            "main",
-            side_effect=click.exceptions.UsageError("Malformed help arguments."),
-        ):
-            exit_code = command.main(
-                args=["dataset-qa", "run", "-o", "json", "--help"],
-                standalone_mode=False,
-            )
+        monkeypatch.setattr(TyperGroup, "main", reject_help_arguments)
+        exit_code = command.main(
+            args=["dataset-qa", "run", "-o", "json", "--help"],
+            standalone_mode=False,
+        )
 
         assert exit_code == 2
         assert json.loads(capsys.readouterr().out) == {
@@ -313,31 +370,31 @@ class TestJsonOutput:
         )
         text_result = runner.invoke(app, ["dataset-qa", "check", "bad/id"])
         assert "error" in json.loads(json_result.stdout)
-        assert "Invalid run ID" in text_result.stdout
-        assert not text_result.stdout.lstrip().startswith("{")
+        assert "Invalid run ID" in text_result.stderr
+        assert text_result.stdout == ""
 
 
 class TestTextOutputUnaffected:
-    def test_error_preserves_stdout_contract(self):
-        with patch("hirundo.dataset_qa.QADataset") as dataset_qa_mock:
-            dataset_qa_mock.launch_qa_run.side_effect = HirundoError("boom")
-            result = runner.invoke(app, ["dataset-qa", "run", "42"])
+    def test_error_goes_to_stderr(self, monkeypatch):
+        dataset_qa_mock = _mock_dataset_qa(monkeypatch)
+        dataset_qa_mock.launch_qa_run.side_effect = HirundoError("boom [bold]")
+        result = runner.invoke(app, ["dataset-qa", "run", "42"])
         assert result.exit_code == 1
-        assert "boom" in result.stdout
-        assert result.stderr == ""
+        assert result.stderr == "boom [bold]\n"
+        assert result.stdout == ""
 
-    def test_check_result_preserves_plain_stdout_contract(self):
+    def test_check_result_preserves_plain_stdout_contract(self, monkeypatch):
         check_results = MagicMock(cached_zip_path="cache/run-abc.zip")
-        with patch("hirundo.dataset_qa.QADataset") as dataset_qa_mock:
-            dataset_qa_mock.check_run_by_id.return_value = check_results
-            result = runner.invoke(app, ["check-run", "run-abc", "-t", "dataset-qa"])
+        dataset_qa_mock = _mock_dataset_qa(monkeypatch)
+        dataset_qa_mock.check_run_by_id.return_value = check_results
+        result = runner.invoke(app, ["check-run", "run-abc", "-t", "dataset-qa"])
         assert result.exit_code == 0
         assert result.stdout == "Run results saved to cache/run-abc.zip\n"
 
-    def test_success_message_on_stdout(self):
-        with patch("hirundo.dataset_qa.QADataset") as dataset_qa_mock:
-            dataset_qa_mock.launch_qa_run.return_value = "run-abc"
-            result = runner.invoke(app, ["dataset-qa", "run", "42", "--no-wait"])
+    def test_success_message_on_stdout(self, monkeypatch):
+        dataset_qa_mock = _mock_dataset_qa(monkeypatch)
+        dataset_qa_mock.launch_qa_run.return_value = "run-abc"
+        result = runner.invoke(app, ["dataset-qa", "run", "42", "--no-wait"])
         assert result.exit_code == 0
         assert "run-abc" in result.stdout
         # no JSON document in text mode
@@ -345,11 +402,11 @@ class TestTextOutputUnaffected:
 
 
 def test_table_cell_uses_compact_json():
-    assert _cli_common._cell({"model": "gpt", "temperature": 0}) == (
+    assert cli_common._cell({"model": "gpt", "temperature": 0}) == (
         '{"model":"gpt","temperature":0}'
     )
 
 
 def test_human_chatter_routes_to_stderr_in_json_mode():
     set_output_format(OutputFormat.json)
-    assert _cli_common.is_json() is True
+    assert cli_common.is_json() is True

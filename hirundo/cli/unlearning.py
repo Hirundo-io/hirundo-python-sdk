@@ -2,13 +2,14 @@ from typing import Annotated
 
 import typer
 
-from hirundo._cli_common import (
+from hirundo.cli._common import (
     ArchivedOption,
     OutputFormat,
     OutputOption,
     WaitOption,
     check_and_emit_run,
     emit_rows,
+    enum_or_raw_value,
     hirundo_epilog,
     make_app,
     report_run_started,
@@ -120,7 +121,7 @@ def unlearning_list(
         {
             "name": str(run_record.name),
             "run_id": str(run_record.run_id),
-            "status": str(run_record.status),
+            "status": enum_or_raw_value(run_record.status),
             "created_at": run_record.created_at.isoformat(),
         }
         for run_record in run_records

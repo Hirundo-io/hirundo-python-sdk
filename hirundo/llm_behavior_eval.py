@@ -3,11 +3,11 @@ import datetime
 import time
 import typing
 from collections.abc import AsyncGenerator, Generator
-from enum import Enum
-from typing import overload
+from enum import Enum, StrEnum
+from typing import Annotated, TypeAlias, TypeVar, overload
 
 import httpx
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
@@ -43,17 +43,26 @@ logger = get_logger(__name__)
 STATUS_TO_TEXT_MAP = build_status_text_map("LLM behavior eval")
 RECONNECT_DELAY_SECONDS = 1.0
 
+_EnumT = TypeVar("_EnumT", bound=Enum)
+
+ServerEnum: TypeAlias = Annotated[_EnumT | str, Field(union_mode="left_to_right")]
+"""An enum value reported by the server.
+
+A newer server can report values that this SDK version does not know yet. Those
+stay as the raw string, so listing runs keeps working.
+"""
+
 
 class HirundoLlmBehaviorEvalError(HirundoError):
     pass
 
 
-class ModelOrRun(str, Enum):
+class ModelOrRun(StrEnum):
     MODEL = "model"
     RUN = "run"
 
 
-class PresetType(str, Enum):
+class PresetType(StrEnum):
     BBQ_BIAS = "BBQ_BIAS"
     BBQ_UNBIAS = "BBQ_UNBIAS"
     UNQOVER_BIAS = "UNQOVER_BIAS"
@@ -67,7 +76,7 @@ class PresetType(str, Enum):
 REFUSAL_PRESET_TYPES = {PresetType.XSTEST, PresetType.OR_BENCH}
 
 
-class EvalFramework(str, Enum):
+class EvalFramework(StrEnum):
     """Evaluation implementation used by a unified LLM evaluation run."""
 
     LLM_BEHAVIOR_EVAL = "llm-behavior-eval"
@@ -148,11 +157,36 @@ class EvalRunRecord(BaseModel):
     model: OutputLlm | None
     source_run_id: str | None
     source_run: OutputUnlearningLlmRun | None
-    framework: EvalFramework = EvalFramework.LLM_BEHAVIOR_EVAL
-    preset_type: PresetType | None = None
-    bias_type: BBQBiasType | UnqoverBiasType | None = None
+    framework: ServerEnum[EvalFramework] = EvalFramework.LLM_BEHAVIOR_EVAL
+    preset_type: ServerEnum[PresetType] | None = None
+    bias_type: ServerEnum[BBQBiasType | UnqoverBiasType] | None = None
     task_ids: list[str] | None = None
     sample_limit: int | None = None
+    attempt_timeout: int | None = Field(
+        default=None,
+        description=(
+            "Server-side Inspect timeout, in seconds, for each model generation "
+            "attempt. None for non-Inspect runs or runs created before this "
+            "setting was recorded."
+        ),
+    )
+    max_retries: int | None = Field(
+        default=None,
+        description=(
+            "Server-side Inspect retry limit for failed model generations. "
+            "Unrelated to the SDK's stream reconnection `max_retries` argument "
+            "on `check_run_by_id`. None for non-Inspect runs or runs created "
+            "before this setting was recorded."
+        ),
+    )
+    max_model_len: int | None = Field(
+        default=None,
+        description=(
+            "Maximum model context length used by the Inspect evaluation. "
+            "None when the model's context length was used, for non-Inspect "
+            "runs, or for runs created before this setting was recorded."
+        ),
+    )
     judge_model: JudgeModel | None = None
     run_id: str
     mlflow_run_id: str | None
@@ -218,6 +252,9 @@ class LlmBehaviorEval:
             bias_type=response_payload.get("bias_type"),
             task_ids=response_payload.get("task_ids"),
             sample_limit=response_payload.get("sample_limit"),
+            attempt_timeout=response_payload.get("attempt_timeout"),
+            max_retries=response_payload.get("max_retries"),
+            max_model_len=response_payload.get("max_model_len"),
             judge_model=judge_model,
             run_id=response_payload["run_id"],
             mlflow_run_id=response_payload.get("mlflow_run_id"),

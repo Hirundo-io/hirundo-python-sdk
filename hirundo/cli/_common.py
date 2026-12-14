@@ -3,19 +3,22 @@ import re
 import sys
 from collections.abc import Callable, Sequence
 from contextlib import redirect_stdout
-from enum import Enum
+from enum import Enum, StrEnum
 from io import StringIO
 from typing import Annotated, Any, NoReturn, TypeAlias, TypeVar
 
+import httpx
+import requests
 import typer
 from rich import box
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 from typer import _click as click
 from typer.core import TyperGroup
 
+from hirundo._env import API_HOST
 from hirundo._hirundo_error import HirundoError
-from hirundo._http import requests
 
 _RUN_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 _RunResult = TypeVar("_RunResult")
@@ -27,13 +30,14 @@ hirundo_epilog = (
     else "Made with ❤️ by Hirundo. Visit https://www.hirundo.io for more information."
 )
 
-# Human-facing output goes to stdout in text mode; in JSON mode stdout is
-# reserved for the machine-readable document, so all chatter moves to stderr.
+# Results go to stdout in text mode; in JSON mode stdout is reserved for the
+# machine-readable document, so results move to stderr too.
 console = Console()
-err_console = Console(stderr=True)
+# Warnings and errors go to stderr, so redirected output holds only results.
+error_console = Console(stderr=True)
 
 
-class OutputFormat(str, Enum):
+class OutputFormat(StrEnum):
     text = "text"
     json = "json"
 
@@ -61,8 +65,8 @@ OutputOption: TypeAlias = Annotated[
 
 
 def _human_console() -> Console:
-    """Where human-facing chatter goes: stderr in JSON mode, else stdout."""
-    return err_console if is_json() else console
+    """Where human-facing results go: stderr in JSON mode, else stdout."""
+    return error_console if is_json() else console
 
 
 def emit_json(data: Any) -> None:
@@ -88,13 +92,13 @@ def info(message: str) -> None:
 
 
 def warn(message: str) -> None:
-    """Print a warning message in yellow."""
-    _human_console().print(f"[yellow]{message}[/yellow]")
+    """Print a warning message in yellow to stderr."""
+    error_console.print(f"[yellow]{message}[/yellow]")
 
 
 def error(message: str) -> None:
-    """Print an error message on the human-facing output stream."""
-    _human_console().print(f"[red]{message}[/red]")
+    """Print an error message in red to stderr."""
+    error_console.print(f"[red]{message}[/red]")
 
 
 def _emit_error(message: str) -> None:
@@ -102,7 +106,7 @@ def _emit_error(message: str) -> None:
     if is_json():
         emit_json({"error": message})
     else:
-        error(message)
+        error(escape(message))
 
 
 def fail(message: str) -> NoReturn:
@@ -113,7 +117,9 @@ def fail(message: str) -> NoReturn:
 
 ArchivedOption: TypeAlias = Annotated[
     bool,
-    typer.Option("--archived/--no-archived", help="Include archived runs."),
+    typer.Option(
+        "--archived/--no-archived", help="Show archived runs instead of active ones."
+    ),
 ]
 
 WaitOption: TypeAlias = Annotated[
@@ -152,7 +158,7 @@ class HirundoCliGroup(TyperGroup):
             fails with ``standalone_mode=False``.
         """
         arguments = list(sys.argv[1:] if args is None else args)
-        output_format = _detect_output_format(arguments)
+        output_format = self._detect_output_format(arguments)
         set_output_format(output_format)
         if output_format is not OutputFormat.json:
             return super().main(
@@ -233,14 +239,17 @@ class HirundoCliGroup(TyperGroup):
         try:
             return super().invoke(ctx)
         except requests.HTTPError as error_value:
-            response = error_value.response
-            status_suffix = (
-                f" with status {response.status_code}" if response is not None else ""
-            )
-            _emit_error(f"HTTP request failed{status_suffix}.")
+            _emit_error(_describe_http_error(error_value))
             raise typer.Exit(code=1) from error_value
-        except (requests.ConnectionError, requests.Timeout) as error_value:
-            _emit_error("Could not connect to the Hirundo API.")
+        except (
+            requests.ConnectionError,
+            requests.Timeout,
+            httpx.TransportError,
+        ) as error_value:
+            _emit_error(
+                f"Could not reach the Hirundo API host {API_HOST}. Check your "
+                "network connection, or switch hosts with `hirundo change-remote`."
+            )
             raise typer.Exit(code=1) from error_value
         except (HirundoError, ValueError) as error_value:
             _emit_error(str(error_value))
@@ -251,19 +260,42 @@ class HirundoCliGroup(TyperGroup):
             _emit_error(error_value.format_message())
             raise click.exceptions.Exit(error_value.exit_code) from error_value
 
+    def _detect_output_format(self, arguments: Sequence[str]) -> OutputFormat:
+        """Detect JSON mode before Click validates subcommand arguments.
 
-def _detect_output_format(arguments: Sequence[str]) -> OutputFormat:
-    """Detect JSON mode before Click validates subcommand arguments."""
-    nested_groups = {"dataset-qa", "eval", "unlearning"}
-    leaf_index = 1 if arguments and arguments[0] in nested_groups else 0
-    leaf_arguments = arguments[leaf_index + 1 :]
-    for argument_index, argument in enumerate(leaf_arguments):
-        if argument == "--output=json" or argument == "-ojson":
-            return OutputFormat.json
-        if argument in {"--output", "-o"} and argument_index + 1 < len(leaf_arguments):
-            if leaf_arguments[argument_index + 1] == OutputFormat.json.value:
+        Args:
+            arguments: Command-line arguments given to this group.
+
+        Returns:
+            JSON when the leaf command was given ``--output json``, else text.
+        """
+        is_nested_group = bool(arguments) and isinstance(
+            self.commands.get(arguments[0]), TyperGroup
+        )
+        leaf_arguments = arguments[2 if is_nested_group else 1 :]
+        for argument_index, argument in enumerate(leaf_arguments):
+            if argument in {"--output=json", "-ojson"}:
                 return OutputFormat.json
-    return OutputFormat.text
+            if argument in {"--output", "-o"} and argument_index + 1 < len(
+                leaf_arguments
+            ):
+                if leaf_arguments[argument_index + 1] == OutputFormat.json.value:
+                    return OutputFormat.json
+        return OutputFormat.text
+
+
+_HTTP_ERROR_HINTS = {
+    401: "Check your API key: run `hirundo setup` or set HIRUNDO_API_KEY.",
+    403: "Your API key does not have access to this resource.",
+    404: "Check the run ID, and that this API host offers this feature "
+    "(`hirundo change-remote` switches hosts).",
+}
+
+
+def _describe_http_error(http_error: requests.HTTPError) -> str:
+    response = http_error.response
+    hint = _HTTP_ERROR_HINTS.get(response.status_code) if response is not None else None
+    return f"{http_error}. {hint}" if hint else str(http_error)
 
 
 def _missing_json_prompt_value(arguments: Sequence[str]) -> str | None:
@@ -306,6 +338,17 @@ def _missing_json_prompt_value(arguments: Sequence[str]) -> str | None:
 
 
 def make_app(name: str, help_text: str) -> typer.Typer:
+    """Create a Typer app with the shared Hirundo CLI settings.
+
+    Local variables are never shown in tracebacks, since they can hold API keys.
+
+    Args:
+        name: Command name of the app.
+        help_text: Help text shown for the app.
+
+    Returns:
+        The configured Typer app.
+    """
     return typer.Typer(
         name=name,
         cls=HirundoCliGroup,
@@ -313,6 +356,7 @@ def make_app(name: str, help_text: str) -> typer.Typer:
         rich_markup_mode="rich",
         epilog=hirundo_epilog,
         help=help_text,
+        pretty_exceptions_show_locals=False,
     )
 
 
@@ -325,12 +369,22 @@ def validate_run_id(run_id: str) -> str:
     return run_id
 
 
+def enum_values(enum_cls: type[Enum]) -> str:
+    """Return an enum's values as a comma-separated list for messages."""
+    return ", ".join(member.value for member in enum_cls)
+
+
+def enum_or_raw_value(value: Enum | str | None) -> str | None:
+    """Return an enum member's value, or a raw server value this SDK does not know."""
+    return value.value if isinstance(value, Enum) else value
+
+
 def validate_enum(value: str, enum_cls: type[Enum], label: str) -> Any:
+    """Return the enum member for a case-insensitive value, or exit with an error."""
     try:
         return enum_cls(value.upper())
     except ValueError:
-        valid = ", ".join(member.value for member in enum_cls)
-        fail(f"Invalid {label} '{value}'. Valid options: {valid}.")
+        fail(f"Invalid {label} '{value}'. Valid options: {enum_values(enum_cls)}.")
 
 
 def require_exactly_one(*options: tuple[str, Any]) -> None:
@@ -359,7 +413,7 @@ def run_payload(run_id: str, results: Any = None) -> dict[str, Any]:
 def _report_results(results: _RunResult) -> _RunResult:
     cached_zip_path = _cached_zip_path(results)
     if cached_zip_path is not None:
-        _human_console().print(f"Run results saved to {cached_zip_path}")
+        success(f"Run results saved to [bold]{escape(cached_zip_path)}[/bold]")
     return results
 
 
@@ -369,6 +423,7 @@ def wait_or_notify(
     cmd_name: str,
     wait: bool,
 ) -> _RunResult | None:
+    """Wait for a run and report its results, or explain how to check it later."""
     if not wait:
         info(
             f"Use [bold]hirundo {cmd_name} check[/bold] [italic]<run_id>[/italic] "
@@ -433,9 +488,10 @@ def check_and_emit_run(
 
 def _cell(value: Any) -> str | None:
     """Render a value for a table cell (objects become compact JSON)."""
-    if value is None or isinstance(value, str):
-        return value
-    return json.dumps(value, separators=(",", ":"))
+    if value is None:
+        return None
+    text = value if isinstance(value, str) else json.dumps(value, separators=(",", ":"))
+    return escape(text)
 
 
 def emit_rows(

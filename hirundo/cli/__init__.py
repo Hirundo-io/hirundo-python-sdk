@@ -3,7 +3,7 @@ import re
 import stat
 import tempfile
 from collections.abc import Callable
-from enum import Enum
+from enum import StrEnum
 from io import StringIO
 from pathlib import Path
 from typing import Annotated, Any, TypeAlias, cast
@@ -12,60 +12,63 @@ from urllib.parse import urlparse
 import typer
 from dotenv import dotenv_values, set_key, unset_key
 
-from hirundo._cli_common import (
-    HirundoCliGroup,
+from hirundo._credentials import (
+    KeyringUnavailableError,
+    delete_api_key_from_keyring,
+    load_api_key_from_keyring,
+    normalize_api_host,
+    save_api_key_to_keyring,
+    with_default_scheme,
+)
+from hirundo._env import API_HOST, EnvLocation
+from hirundo.cli._common import (
     OutputFormat,
     OutputOption,
     check_and_emit_run,
     docs,
     emit_if_json,
     emit_rows,
+    enum_or_raw_value,
+    error,
     hirundo_epilog,
+    make_app,
     set_output_format,
     success,
     warn,
 )
-from hirundo._credentials import (
-    KeyringUnavailableError,
-    delete_api_key_from_keyring,
-    normalize_api_host,
-    save_api_key_to_keyring,
-)
-from hirundo._env import API_HOST, EnvLocation
-from hirundo.cli_dataset_qa import dataset_qa_app
-from hirundo.cli_eval import eval_app
-from hirundo.cli_unlearning import unlearning_app
+from hirundo.cli.dataset_qa import dataset_qa_app
+from hirundo.cli.eval import eval_app
+from hirundo.cli.llm import llm_app
+from hirundo.cli.unlearning import unlearning_app
 
 _CONFIG_PANEL = "Configuration"
 _RUNS_PANEL = "Runs"
 _PIPELINES_PANEL = "Pipelines"
+_MODELS_PANEL = "Models"
 
-app = typer.Typer(
-    name="hirundo",
-    cls=HirundoCliGroup,
-    no_args_is_help=True,
-    rich_markup_mode="rich",
-    epilog=hirundo_epilog,
-    help=(
-        "Launch and monitor Hirundo data-quality, unlearning, and evaluation "
-        "runs. Run `hirundo setup` once to store your API key, then use the "
-        "eval, dataset-qa, and unlearning command groups."
-    ),
+app = make_app(
+    "hirundo",
+    "Launch and monitor Hirundo data-quality, unlearning, and evaluation runs. "
+    "Run `hirundo setup` once to store your API key, then use the eval, "
+    "dataset-qa, unlearning, and llm command groups.",
 )
 
 app.add_typer(eval_app, name="eval", rich_help_panel=_PIPELINES_PANEL)
 app.add_typer(dataset_qa_app, name="dataset-qa", rich_help_panel=_PIPELINES_PANEL)
 app.add_typer(unlearning_app, name="unlearning", rich_help_panel=_PIPELINES_PANEL)
+app.add_typer(llm_app, name="llm", rich_help_panel=_MODELS_PANEL)
 
 
-class RunType(str, Enum):
+class RunType(StrEnum):
     LLM_UNLEARNING = "llm-unlearning"
     LLM_EVALUATION = "llm-evaluation"
     DATASET_QA = "dataset-qa"
     EXTERNAL_EVALUATION = "external-evaluation"
 
 
-class KeyStorage(str, Enum):
+class KeyStorage(StrEnum):
+    """Where to save the API key: keyring with file fallback, keyring, or file."""
+
     AUTO = "auto"
     KEYRING = "keyring"
     FILE = "file"
@@ -184,6 +187,17 @@ def _preferred_env_location() -> EnvLocation:
 def upsert_env(
     var_name: str, var_value: str, location: EnvLocation | None = None
 ) -> str:
+    """Add or replace a variable in the SDK's private configuration file.
+
+    Args:
+        var_name: Name of the environment variable to set.
+        var_value: Value to store.
+        location: File to update. Defaults to `.env` when it exists, otherwise
+            `~/.hirundo.conf`.
+
+    Returns:
+        The name of the `EnvLocation` that was updated.
+    """
     location = location or _preferred_env_location()
     _upsert_env(location.value, var_name, var_value)
     return location.name
@@ -237,22 +251,66 @@ _API_HOST_OPTION: TypeAlias = Annotated[
 
 
 def fix_api_host(api_host: str) -> str:
-    original_api_host = api_host
-    has_http_scheme = original_api_host.lower().startswith(("http://", "https://"))
-    if not has_http_scheme:
+    """Normalize an API server address, warning about the parts that were changed.
+
+    Args:
+        api_host: API server address entered by the user.
+
+    Returns:
+        The canonical HTTP or HTTPS origin of the API server.
+
+    Raises:
+        typer.BadParameter: The address is not a valid HTTP or HTTPS origin.
+    """
+    api_url = with_default_scheme(api_host)
+    try:
+        normalized_api_host = normalize_api_host(api_url)
+    except ValueError as validation_error:
+        raise typer.BadParameter(
+            str(validation_error), param_hint="'--api-host'"
+        ) from None
+    if api_url != api_host.strip():
         warn("API host must start with 'http://' or 'https://'. Added 'https://'.")
-    url = urlparse(
-        original_api_host if has_http_scheme else f"https://{original_api_host}"
-    )
-    if url.path not in {"", "/"}:
+    if urlparse(api_url).path not in {"", "/"}:
         warn("API host should not contain a path. Removing it.")
-    return normalize_api_host(original_api_host)
+    return normalized_api_host
 
 
-def _save_api_key_to_file(api_key: str, env_location: EnvLocation | None = None) -> str:
-    location = _location_label(upsert_env("HIRUNDO_API_KEY", api_key, env_location))
+def _save_api_key_to_file(
+    api_key: str, api_host: str, env_location: EnvLocation | None = None
+) -> str:
+    # A keyring key takes precedence over the file, so it must be removed before
+    # the file key is reported as active, and restored if the file write fails,
+    # unless another run saved a keyring key meanwhile.
+    previous_api_key = load_api_key_from_keyring(api_host)
+    try:
+        delete_api_key_from_keyring(api_host)
+        keyring_checked = True
+    except KeyringUnavailableError:
+        keyring_checked = False
+    try:
+        saved_to = upsert_env("HIRUNDO_API_KEY", api_key, env_location)
+    except Exception:
+        if previous_api_key is not None and load_api_key_from_keyring(api_host) is None:
+            try:
+                save_api_key_to_keyring(api_host, previous_api_key)
+            except KeyringUnavailableError:
+                error(
+                    "The previous API key was removed from the operating-system "
+                    "keyring and could not be restored. Run `hirundo set-api-key` "
+                    "again to save your API key."
+                )
+        raise
+    location = _location_label(saved_to)
     success(f"API key saved to [bold]{location}[/bold].")
     warn(f"Keep [bold]{location}[/bold] private; it contains your secret API key.")
+    if not keyring_checked:
+        warn(
+            "Could not check the operating-system keyring for an older API key. "
+            f"If one is stored there, it is used instead of [bold]{location}[/bold] "
+            "whenever the keyring is available. To remove it, run `hirundo "
+            "set-api-key --key-storage file` where the keyring works."
+        )
     return location
 
 
@@ -286,17 +344,33 @@ def _save_api_key(
             )
             return "keyring"
 
-    if key_storage is KeyStorage.FILE:
-        # Cleanup must succeed before reporting that the new file key is active.
-        delete_api_key_from_keyring(api_host)
-    return _save_api_key_to_file(api_key, env_location)
+    return _save_api_key_to_file(api_key, api_host, env_location)
+
+
+def _report_api_host_saved(saved_to: str) -> str:
+    location = _location_label(saved_to)
+    success(f"API host saved to [bold]{location}[/bold].")
+    return location
 
 
 def _save_api_host(api_host: str, env_location: EnvLocation | None = None) -> str:
-    api_host = fix_api_host(api_host)
-    location = _location_label(upsert_env("HIRUNDO_API_HOST", api_host, env_location))
-    success(f"API host saved to [bold]{location}[/bold].")
-    return location
+    return _report_api_host_saved(
+        upsert_env("HIRUNDO_API_HOST", api_host, env_location)
+    )
+
+
+def _read_env_value(env_location: EnvLocation, var_name: str) -> str | None:
+    _, _, contents = _read_secure_config(env_location.value)
+    return dotenv_values(stream=StringIO(contents), interpolate=False).get(var_name)
+
+
+def _restore_env_value(
+    env_location: EnvLocation, var_name: str, previous_value: str | None
+) -> None:
+    if previous_value is None:
+        _remove_env_key(env_location.value, var_name)
+    else:
+        _upsert_env(env_location.value, var_name, previous_value)
 
 
 @app.command("set-api-key", epilog=hirundo_epilog, rich_help_panel=_CONFIG_PANEL)
@@ -325,7 +399,7 @@ def change_api_remote(
     Change the API server address (same URL as the Hirundo web interface).
     """
     set_output_format(output)
-    location = _save_api_host(api_host)
+    location = _save_api_host(fix_api_host(api_host))
     emit_if_json({"api_host_saved_to": location})
 
 
@@ -342,12 +416,31 @@ def setup(
     set_output_format(output)
     _validate_env_value("HIRUNDO_API_HOST", api_host)
     _validate_env_value("HIRUNDO_API_KEY", api_key)
-    env_location = _preferred_env_location()
     normalized_api_host = fix_api_host(api_host)
-    host_location = _save_api_host(normalized_api_host, env_location)
-    key_location = _save_api_key(
-        api_key, normalized_api_host, key_storage, env_location
-    )
+    env_location = _preferred_env_location()
+    # Save the host first, so a failed host write leaves the old setup untouched,
+    # and put the old host back if the key then cannot be saved for any reason,
+    # including Ctrl+C, so the new host is not left paired with the old key.
+    # The old host is only put back while the file still holds this run's host,
+    # so a setup that finished meanwhile keeps its host next to its key.
+    previous_api_host = _read_env_value(env_location, "HIRUNDO_API_HOST")
+    saved_to = upsert_env("HIRUNDO_API_HOST", normalized_api_host, env_location)
+    try:
+        key_location = _save_api_key(
+            api_key, normalized_api_host, key_storage, env_location
+        )
+    except BaseException:
+        try:
+            if _read_env_value(env_location, "HIRUNDO_API_HOST") == normalized_api_host:
+                _restore_env_value(env_location, "HIRUNDO_API_HOST", previous_api_host)
+        except Exception:
+            error(
+                "The API key could not be saved, and the previous API host could "
+                f"not be restored. The API host is now {normalized_api_host}, but "
+                "the old API key may still be saved. Run `hirundo setup` again."
+            )
+        raise
+    host_location = _report_api_host_saved(saved_to)
     emit_if_json({"api_host_saved_to": host_location, "api_key_saved_to": key_location})
 
 
@@ -434,7 +527,7 @@ def list_runs(
         item: dict[str, Any] = {
             "name": str(run_record.name),
             "run_id": str(run_record.run_id),
-            "status": getattr(run_record.status, "value", run_record.status),
+            "status": enum_or_raw_value(run_record.status),
             "created_at": run_record.created_at.isoformat(),
         }
         if run_type is RunType.DATASET_QA:
@@ -453,7 +546,9 @@ def list_runs(
     emit_rows("Runs:", columns, items)
 
 
-typer_click_object = typer.main.get_command(app)
-
-if __name__ == "__main__":
+def main() -> None:
+    """Run the CLI; its command groups show errors as one line, not a traceback."""
     app()
+
+
+typer_click_object = typer.main.get_command(app)

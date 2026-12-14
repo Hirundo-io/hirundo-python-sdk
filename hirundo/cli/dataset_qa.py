@@ -2,13 +2,14 @@ from typing import Annotated
 
 import typer
 
-from hirundo._cli_common import (
+from hirundo.cli._common import (
     ArchivedOption,
     OutputFormat,
     OutputOption,
     WaitOption,
     check_and_emit_run,
     emit_rows,
+    enum_or_raw_value,
     hirundo_epilog,
     make_app,
     report_run_started,
@@ -53,7 +54,7 @@ def dataset_qa_list(
         {
             "dataset_name": str(run_record.name),
             "run_id": str(run_record.run_id),
-            "status": getattr(run_record.status, "value", run_record.status),
+            "status": enum_or_raw_value(run_record.status),
             "created_at": run_record.created_at.isoformat(),
             "run_args": (
                 run_record.run_args.model_dump(mode="json")

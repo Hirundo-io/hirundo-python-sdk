@@ -93,7 +93,7 @@ def test_refusal_preset_response_is_typed(preset_type: PresetType) -> None:
             "bias_type": None,
             "run_id": "eval-run-id",
             "status": "PENDING",
-            "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "created_at": datetime.datetime.now(datetime.UTC).isoformat(),
         }
     )
 

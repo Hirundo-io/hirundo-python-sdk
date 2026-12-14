@@ -1,10 +1,10 @@
 .. meta::
    :http-equiv=Content-Security-Policy: default-src 'self', frame-ancestors 'none'
 
-hirundo.cli_eval module
-=======================
+hirundo.cli.unlearning module
+=============================
 
-.. automodule:: hirundo.cli_eval
+.. automodule:: hirundo.cli.unlearning
    :members:
    :undoc-members:
    :show-inheritance:

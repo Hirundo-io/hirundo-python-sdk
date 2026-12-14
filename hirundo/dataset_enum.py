@@ -1,7 +1,7 @@
-from enum import Enum
+from enum import StrEnum
 
 
-class LabelingType(str, Enum):
+class LabelingType(StrEnum):
     """
     Enum indicate what type of labeling is used for the given dataset.
     Supported types are:
@@ -15,7 +15,7 @@ class LabelingType(str, Enum):
     PANOPTIC_SEGMENTATION = "PanopticSegmentation"
 
 
-class DatasetMetadataType(str, Enum):
+class DatasetMetadataType(StrEnum):
     """
     Enum indicate what type of metadata is provided for the given dataset.
     Supported types are:
@@ -26,13 +26,9 @@ class DatasetMetadataType(str, Enum):
     COCO = "COCO"
     YOLO = "YOLO"
     HuggingFaceAudio = "HuggingFaceAudio"
-    KeylabsObjDetImages = "KeylabsObjDetImages"
-    KeylabsObjDetVideo = "KeylabsObjDetVideo"
-    KeylabsObjSegImages = "KeylabsObjSegImages"
-    KeylabsObjSegVideo = "KeylabsObjSegVideo"
 
 
-class StorageTypes(str, Enum):
+class StorageTypes(StrEnum):
     """
     Enum for the different types of storage configs.
     Supported types are:

@@ -7,7 +7,12 @@ from urllib.parse import urlparse
 
 from dotenv import find_dotenv, load_dotenv
 
-from hirundo._credentials import load_api_key_from_keyring, normalize_api_host
+from hirundo._credentials import (
+    load_api_key_from_keyring,
+    normalize_api_host,
+    with_default_scheme,
+)
+from hirundo._hirundo_error import HirundoError
 
 
 class EnvLocation(enum.Enum):
@@ -70,14 +75,8 @@ def _resolve_api_key(
 
 def _normalize_api_base_url(api_host: str) -> str:
     """Preserve a configured URL prefix while canonicalizing its origin."""
-    candidate = api_host.strip()
-    origin = normalize_api_host(candidate)
-    parsed = urlparse(
-        candidate
-        if candidate.lower().startswith(("http://", "https://"))
-        else f"https://{candidate}"
-    )
-    return origin + parsed.path.rstrip("/")
+    origin = normalize_api_host(api_host)
+    return origin + urlparse(with_default_scheme(api_host)).path.rstrip("/")
 
 
 API_HOST = _normalize_api_base_url(
@@ -100,9 +99,13 @@ EXTERNAL_EVAL_ALLOWED_DOWNLOAD_ORIGINS = tuple(
 )
 
 
+class MissingApiKeyError(HirundoError, ValueError):
+    """Raised when no Hirundo API key is configured."""
+
+
 def check_api_key() -> None:
     if not API_KEY:
-        raise ValueError(
+        raise MissingApiKeyError(
             "Hirundo API key is not configured. Set HIRUNDO_API_KEY or run "
             "`hirundo setup`."
         )

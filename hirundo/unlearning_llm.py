@@ -1,7 +1,7 @@
 import datetime
 import typing
 from collections.abc import AsyncGenerator, Generator
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, overload
 
@@ -235,7 +235,7 @@ class LlmModelOut(BaseModel):
         )
 
 
-class DatasetType(str, Enum):
+class DatasetType(StrEnum):
     NORMAL = "normal"
     BIAS = "bias"
     UNBIAS = "unbias"
@@ -268,7 +268,7 @@ class BiasBehavior(BaseModel):
     type: Literal["BIAS"] = "BIAS"
 
 
-class HallucinationType(str, Enum):
+class HallucinationType(StrEnum):
     GENERAL = "GENERAL"
     MEDICAL = "MEDICAL"
     LEGAL = "LEGAL"
