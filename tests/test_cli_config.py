@@ -1,4 +1,5 @@
 import stat
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -23,12 +24,19 @@ TrustedBackend = type("Keyring", (), {"priority": 5})
 TrustedBackend.__module__ = "keyring.backends.macOS"
 
 
+def _assert_owner_only(path: Path) -> None:
+    # Windows has no POSIX permission bits: os.chmod only toggles read-only.
+    if sys.platform == "win32":
+        return
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
 def test_upsert_env_creates_private_file_and_quotes_value(tmp_path: Path) -> None:
     dotenv_path = tmp_path / ".hirundo.conf"
 
     _upsert_env(dotenv_path, "HIRUNDO_API_KEY", "secret with 'quotes'")
 
-    assert stat.S_IMODE(dotenv_path.stat().st_mode) == 0o600
+    _assert_owner_only(dotenv_path)
     assert dotenv_values(dotenv_path)["HIRUNDO_API_KEY"] == "secret with 'quotes'"
 
 
@@ -39,7 +47,7 @@ def test_upsert_env_tightens_existing_file_permissions(tmp_path: Path) -> None:
 
     _upsert_env(dotenv_path, "HIRUNDO_API_KEY", "secret")
 
-    assert stat.S_IMODE(dotenv_path.stat().st_mode) == 0o600
+    _assert_owner_only(dotenv_path)
     assert dotenv_values(dotenv_path) == {
         "OTHER_SETTING": "preserved",
         "HIRUNDO_API_KEY": "secret",
@@ -59,7 +67,7 @@ def test_upsert_env_updates_symbolic_link_target_securely(tmp_path: Path) -> Non
         "OTHER_SETTING": "preserved",
         "HIRUNDO_API_KEY": "secret",
     }
-    assert stat.S_IMODE(target_path.stat().st_mode) == 0o600
+    _assert_owner_only(target_path)
 
 
 def test_rewrite_env_rejects_destination_changed_during_update(
@@ -162,7 +170,7 @@ def test_save_api_key_prefers_keyring_and_removes_plaintext_key(
 
     save_to_keyring_mock.assert_called_once_with("https://api.hirundo.io", "new-secret")
     assert dotenv_values(dotenv_path) == {"OTHER_SETTING": "preserved"}
-    assert stat.S_IMODE(dotenv_path.stat().st_mode) == 0o600
+    _assert_owner_only(dotenv_path)
 
 
 def _keyring_unavailable(api_host: str, api_key: str) -> str:
@@ -189,7 +197,7 @@ def test_save_api_key_auto_falls_back_to_private_file(
     )
 
     assert dotenv_values(dotenv_path)["HIRUNDO_API_KEY"] == "secret"
-    assert stat.S_IMODE(dotenv_path.stat().st_mode) == 0o600
+    _assert_owner_only(dotenv_path)
 
 
 def _capture_warnings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
