@@ -96,6 +96,20 @@ def test_missing_api_key_prints_one_line(
     assert "hirundo setup" in output
 
 
+def test_invalid_api_host_prints_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        "hirundo._env._api_host_problem",
+        "API host must be a valid HTTP or HTTPS address.",
+    )
+
+    output = _run_cli_error(monkeypatch, capsys, "set-api-key", "--api-key", "secret")
+
+    assert "API host is invalid" in output
+    assert "hirundo change-remote" in output
+
+
 @pytest.mark.parametrize(
     ("status_code", "reason", "expected_hint"),
     [

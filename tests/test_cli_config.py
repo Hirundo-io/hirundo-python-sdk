@@ -1,14 +1,17 @@
 import os
+import re
 import stat
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
 import pytest
 import typer
 from dotenv import dotenv_values
-from hirundo._credentials import KeyringUnavailableError
+from hirundo._credentials import KEYRING_SERVICE, KeyringUnavailableError
 from hirundo._env import EnvLocation
+from hirundo._hirundo_error import HirundoError
 from hirundo.cli import (
     API_HOST,
     KeyStorage,
@@ -18,18 +21,140 @@ from hirundo.cli import (
     app,
     setup,
 )
-from keyring.errors import KeyringLocked
+from hirundo.cli._file_permissions import current_user_sid
+from keyring.errors import KeyringLocked, PasswordDeleteError
 from typer.testing import CliRunner
+
+if TYPE_CHECKING:
+    from ctypes import c_void_p
 
 TrustedBackend = type("Keyring", (), {"priority": 5})
 TrustedBackend.__module__ = "keyring.backends.macOS"
 
 
+class _WindowsAccessControl:
+    """Read Windows access-control lists as canonical SDDL text."""
+
+    _SE_FILE_OBJECT = 1
+    _DACL_SECURITY_INFORMATION = 0x00000004
+    _SDDL_REVISION_1 = 1
+
+    def __init__(self) -> None:
+        if sys.platform != "win32":
+            raise OSError("Access-control lists are only read on Windows.")
+
+        import ctypes
+        from ctypes import wintypes
+
+        self._ctypes = ctypes
+        self._wintypes = wintypes
+        self._advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel32.LocalFree.restype = wintypes.HLOCAL
+        self._kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+        self._advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+        self._advapi32.GetNamedSecurityInfoW.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.LPVOID),
+            ctypes.POINTER(wintypes.LPVOID),
+            ctypes.POINTER(wintypes.LPVOID),
+            ctypes.POINTER(wintypes.LPVOID),
+            ctypes.POINTER(wintypes.LPVOID),
+        ]
+        self._from_text = (
+            self._advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+        )
+        self._from_text.restype = wintypes.BOOL
+        self._from_text.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.LPVOID),
+            ctypes.POINTER(wintypes.ULONG),
+        ]
+        self._to_text = (
+            self._advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW
+        )
+        self._to_text.restype = wintypes.BOOL
+        self._to_text.argtypes = [
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.LPWSTR),
+            ctypes.POINTER(wintypes.ULONG),
+        ]
+
+    def of_file(self, path: Path) -> str:
+        """Return a file's access-control list."""
+        security_descriptor = self._wintypes.LPVOID()
+        status = self._advapi32.GetNamedSecurityInfoW(
+            str(path),
+            self._SE_FILE_OBJECT,
+            self._DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            None,
+            self._ctypes.byref(security_descriptor),
+        )
+        if status != 0:
+            raise self._ctypes.WinError(status)
+        return self._describe_and_free(security_descriptor)
+
+    def canonicalize(self, descriptor_text: str) -> str:
+        """Return SDDL text as Windows writes it, e.g. with well-known SID aliases."""
+        security_descriptor = self._wintypes.LPVOID()
+        if not self._from_text(
+            descriptor_text,
+            self._SDDL_REVISION_1,
+            self._ctypes.byref(security_descriptor),
+            None,
+        ):
+            raise self._ctypes.WinError(self._ctypes.get_last_error())
+        return self._describe_and_free(security_descriptor)
+
+    def _describe_and_free(self, security_descriptor: "c_void_p") -> str:
+        try:
+            descriptor_text = self._wintypes.LPWSTR()
+            if not self._to_text(
+                security_descriptor,
+                self._SDDL_REVISION_1,
+                self._DACL_SECURITY_INFORMATION,
+                self._ctypes.byref(descriptor_text),
+                None,
+            ):
+                raise self._ctypes.WinError(self._ctypes.get_last_error())
+            try:
+                return str(descriptor_text.value)
+            finally:
+                self._kernel32.LocalFree(
+                    self._ctypes.cast(descriptor_text, self._wintypes.HLOCAL)
+                )
+        finally:
+            self._kernel32.LocalFree(security_descriptor)
+
+
+def _access_control_entries(descriptor_text: str) -> tuple[str, str]:
+    """Split SDDL access-control-list text into its flags and its entries."""
+    parsed_text = re.fullmatch(r"D:(?P<flags>[A-Z]*)(?P<entries>.*)", descriptor_text)
+    assert parsed_text is not None, descriptor_text
+    return parsed_text["flags"], parsed_text["entries"]
+
+
 def _assert_owner_only(path: Path) -> None:
-    # Windows has no POSIX permission bits: os.chmod only toggles read-only.
-    if sys.platform == "win32":
+    if sys.platform != "win32":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
         return
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    # Windows ignores POSIX permission bits, so check the access-control list:
+    # protected from inheritance ("P"), with one entry giving the user full access.
+    access_control = _WindowsAccessControl()
+    flags, entries = _access_control_entries(access_control.of_file(path))
+    _, expected_entries = _access_control_entries(
+        access_control.canonicalize(f"D:P(A;;FA;;;{current_user_sid()})")
+    )
+    assert "P" in flags
+    assert entries == expected_entries
 
 
 def test_upsert_env_creates_private_file_and_quotes_value(tmp_path: Path) -> None:
@@ -55,19 +180,27 @@ def test_upsert_env_tightens_existing_file_permissions(tmp_path: Path) -> None:
     }
 
 
-def test_upsert_env_skips_mode_change_on_windows(
+def test_upsert_env_uses_access_control_list_instead_of_mode_on_windows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dotenv_path = tmp_path / ".env"
     dotenv_path.write_text("OTHER_SETTING='preserved'\n")
     # On Windows, Python 3.13+ provides os.fchmod, but it fails on a read-only handle.
     fchmod = Mock(side_effect=PermissionError(13, "Access is denied"))
+    restrict_on_windows = Mock()
     monkeypatch.setattr(os, "fchmod", fchmod, raising=False)
+    monkeypatch.setattr(
+        "hirundo.cli._file_permissions._restrict_to_current_user_on_windows",
+        restrict_on_windows,
+    )
     monkeypatch.setattr(sys, "platform", "win32")
 
     _upsert_env(dotenv_path, "HIRUNDO_API_KEY", "secret")
 
     fchmod.assert_not_called()
+    restrict_on_windows.assert_called_once()
+    (restricted_path,) = restrict_on_windows.call_args.args
+    assert restricted_path.parent == tmp_path
     assert dotenv_values(dotenv_path) == {
         "OTHER_SETTING": "preserved",
         "HIRUNDO_API_KEY": "secret",
@@ -310,12 +443,11 @@ def _use_home_config(monkeypatch: pytest.MonkeyPatch, dotenv_path: Path) -> None
     monkeypatch.setattr("hirundo.cli._preferred_env_location", lambda: EnvLocation.HOME)
 
 
-def test_explicit_file_storage_writes_file_when_keyring_is_locked(
+def test_explicit_file_storage_fails_when_keyring_is_locked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dotenv_path = tmp_path / ".hirundo.conf"
     _use_home_config(monkeypatch, dotenv_path)
-    warnings = _capture_warnings(monkeypatch)
 
     def locked_get_password(service: str, account: str) -> str | None:
         raise KeyringLocked("Failed to unlock the keyring!")
@@ -331,9 +463,45 @@ def test_explicit_file_storage_writes_file_when_keyring_is_locked(
         app, ["set-api-key", "--api-key", "dummy", "--key-storage", "file"]
     )
 
-    assert result.exit_code == 0, result.output
-    assert dotenv_values(dotenv_path)["HIRUNDO_API_KEY"] == "dummy"
-    assert any("older API key" in message for message in warnings)
+    # A locked keyring may hold an older key that would win over the file.
+    assert isinstance(result.exception, HirundoError), result.output
+    assert "Unlock the keyring" in str(result.exception)
+    assert not dotenv_path.exists()
+
+
+@pytest.mark.parametrize("key_storage", [KeyStorage.AUTO, KeyStorage.FILE])
+def test_save_api_key_to_file_fails_when_trusted_keyring_cannot_delete_old_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key_storage: KeyStorage
+) -> None:
+    dotenv_path = tmp_path / ".hirundo.conf"
+    location = EnvLocation.HOME
+    account = "https://api.hirundo.io"
+    passwords = {(KEYRING_SERVICE, account): "old-secret"}
+
+    def refuse_new_password(service: str, account: str, password: str) -> None:
+        raise KeyringLocked("Failed to unlock the keyring!")
+
+    def cancel_delete(service: str, account: str) -> None:
+        raise PasswordDeleteError("Cancelled by user")
+
+    monkeypatch.setattr(location, "_value_", dotenv_path)
+    monkeypatch.setattr(
+        "hirundo._credentials.keyring.get_keyring", lambda: TrustedBackend()
+    )
+    monkeypatch.setattr(
+        "hirundo._credentials.keyring.get_password",
+        lambda service, account: passwords.get((service, account)),
+    )
+    monkeypatch.setattr(
+        "hirundo._credentials.keyring.set_password", refuse_new_password
+    )
+    monkeypatch.setattr("hirundo._credentials.keyring.delete_password", cancel_delete)
+
+    with pytest.raises(HirundoError, match="API key was not saved"):
+        _save_api_key("new-secret", account, key_storage, location)
+
+    assert passwords == {(KEYRING_SERVICE, account): "old-secret"}
+    assert not dotenv_path.exists()
 
 
 def test_setup_keeps_previous_host_when_api_key_cannot_be_saved(

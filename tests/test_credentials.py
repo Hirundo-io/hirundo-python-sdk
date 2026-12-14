@@ -1,6 +1,7 @@
 import pytest
 from hirundo._credentials import (
     KEYRING_SERVICE,
+    KeyringDeleteError,
     KeyringUnavailableError,
     delete_api_key_from_keyring,
     load_api_key_from_keyring,
@@ -176,7 +177,7 @@ def test_delete_reports_keyring_discovery_failure(
         delete_api_key_from_keyring("https://api.hirundo.io")
 
 
-def test_delete_reports_locked_keyring_as_unavailable(
+def test_delete_reports_locked_keyring_as_delete_failure(
     fake_keyring: FakeKeyring, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def locked_get_password(service: str, account: str) -> str | None:
@@ -186,12 +187,12 @@ def test_delete_reports_locked_keyring_as_unavailable(
         "hirundo._credentials.keyring.get_password", locked_get_password
     )
 
-    with pytest.raises(KeyringUnavailableError):
+    with pytest.raises(KeyringDeleteError):
         delete_api_key_from_keyring("https://api.hirundo.io")
     assert fake_keyring.deleted_accounts == []
 
 
-def test_delete_reports_cancelled_delete_as_unavailable(
+def test_delete_reports_cancelled_delete_as_delete_failure(
     fake_keyring: FakeKeyring, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_keyring.passwords[(KEYRING_SERVICE, "https://api.hirundo.io")] = "secret"
@@ -203,5 +204,5 @@ def test_delete_reports_cancelled_delete_as_unavailable(
         "hirundo._credentials.keyring.delete_password", cancelled_delete_password
     )
 
-    with pytest.raises(KeyringUnavailableError):
+    with pytest.raises(KeyringDeleteError):
         delete_api_key_from_keyring("https://api.hirundo.io")

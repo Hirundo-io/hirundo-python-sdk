@@ -17,6 +17,7 @@ from dotenv import dotenv_values, set_key, unset_key
 from rich.markup import escape
 
 from hirundo._credentials import (
+    KeyringDeleteError,
     KeyringUnavailableError,
     delete_api_key_from_keyring,
     load_api_key_from_keyring,
@@ -24,7 +25,7 @@ from hirundo._credentials import (
     save_api_key_to_keyring,
     with_default_scheme,
 )
-from hirundo._env import API_HOST, EnvLocation
+from hirundo._env import API_HOST, EnvLocation, check_api_host
 from hirundo._hirundo_error import HirundoError
 from hirundo.cli._common import (
     docs,
@@ -36,6 +37,7 @@ from hirundo.cli._common import (
     validate_run_id,
     warn,
 )
+from hirundo.cli._file_permissions import restrict_to_owner
 from hirundo.cli.dataset_qa import dataset_qa_app
 from hirundo.cli.eval import eval_app
 from hirundo.cli.llm import llm_app
@@ -103,7 +105,8 @@ def _read_secure_config(
                 f"Configuration path must be a regular file: {dotenv_path}"
             )
         # Windows has no POSIX permission bits, and its os.fchmod (Python 3.13+)
-        # fails on this read-only handle, so only POSIX systems tighten the mode.
+        # fails on this read-only handle, so only POSIX systems tighten the mode
+        # here. On Windows, each rewrite replaces the file with an owner-only copy.
         if sys.platform != "win32":
             os.fchmod(file_descriptor, 0o600)
         with os.fdopen(file_descriptor, encoding="utf-8") as config_file:
@@ -143,8 +146,9 @@ def _rewrite_env(
         ) as temporary_file:
             temporary_file.write(contents)
             temporary_path = Path(temporary_file.name)
-        temporary_path.chmod(0o600)
         mutation(temporary_path)
+        # The mutation may replace the file, so restrict the version that is kept.
+        restrict_to_owner(temporary_path)
         _, current_status, current_contents = _read_secure_config(dotenv_path)
         if (
             (original_status is None) != (current_status is None)
@@ -222,7 +226,13 @@ _API_KEY_OPTION: TypeAlias = Annotated[
     typer.Option(
         prompt="Please enter the API key value",
         hide_input=True,
-        help="" if docs else f"Visit '{API_HOST}/api-key' to generate your API key.",
+        help=""
+        if docs
+        else (
+            f"Visit '{API_HOST}/api-key' to generate your API key."
+            if API_HOST
+            else "Generate your API key in the Hirundo web interface."
+        ),
     ),
 ]
 
@@ -246,8 +256,10 @@ _API_HOST_OPTION: TypeAlias = Annotated[
         if docs
         else (
             f"Current API server address: '{API_HOST}'. "
-            "This is the same address where you access the Hirundo web interface."
-        ),
+            if API_HOST
+            else "The current API server address is invalid. "
+        )
+        + "This is the same address where you access the Hirundo web interface.",
     ),
 ]
 
@@ -290,6 +302,13 @@ def _save_api_key_to_file(
         keyring_checked = True
     except KeyringUnavailableError:
         keyring_checked = False
+    except KeyringDeleteError as delete_error:
+        raise HirundoError(
+            "The API key was not saved: the operating-system keyring may hold an "
+            "older API key that would be used instead, and it could not be "
+            "removed. Unlock the keyring and try again, or set HIRUNDO_API_KEY "
+            "in the environment."
+        ) from delete_error
     try:
         saved_to = upsert_env("HIRUNDO_API_KEY", api_key, env_location)
     except Exception:
@@ -381,6 +400,7 @@ def setup_api_key(
     The key is stored in the operating-system keyring when one is available.
     Headless environments fall back to a private configuration file.
     """
+    check_api_host()
     _save_api_key(api_key, API_HOST, key_storage)
 
 

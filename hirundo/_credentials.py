@@ -19,6 +19,10 @@ class KeyringUnavailableError(RuntimeError):
     """Raised when the operating system has no usable credential store."""
 
 
+class KeyringDeleteError(RuntimeError):
+    """Raised when a usable credential store fails to remove a stored credential."""
+
+
 def with_default_scheme(api_host: str) -> str:
     """Return an API server address with `https://` added when it has no scheme.
 
@@ -134,8 +138,10 @@ def delete_api_key_from_keyring(api_host: str) -> bool:
         True when a credential was deleted, or False when none was stored.
 
     Raises:
-        KeyringUnavailableError: The keyring cannot confirm that no credential is
-            stored, or the stored credential cannot be deleted.
+        KeyringUnavailableError: The operating system has no usable keyring.
+        KeyringDeleteError: The keyring is usable but cannot confirm that no
+            credential is stored, for example because it is locked, or the stored
+            credential cannot be deleted.
     """
     _require_keyring_backend()
     account = normalize_api_host(api_host)
@@ -144,5 +150,5 @@ def delete_api_key_from_keyring(api_host: str) -> bool:
             return False
         keyring.delete_password(KEYRING_SERVICE, account)
     except Exception as error:
-        raise KeyringUnavailableError from error
+        raise KeyringDeleteError from error
     return True
