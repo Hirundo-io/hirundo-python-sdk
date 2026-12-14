@@ -1,3 +1,4 @@
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -68,3 +69,23 @@ def test_llm_list_filters_by_organization(monkeypatch: pytest.MonkeyPatch) -> No
 
     assert result.exit_code == 0, result.output
     list_mock.assert_called_once_with(organization_id=7)
+
+
+def test_llm_list_emits_json_array(monkeypatch: pytest.MonkeyPatch) -> None:
+    llm_model = _llm_model(
+        11, "hub-llm", HuggingFaceTransformersModelOutput(model_name="org/hub-model")
+    )
+    monkeypatch.setattr(LlmModel, "list", Mock(return_value=[llm_model]))
+
+    result = CliRunner().invoke(app, ["llm", "list", "-o", "json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == [
+        {
+            "id": 11,
+            "name": "hub-llm",
+            "source_type": "huggingface_transformers",
+            "source": "org/hub-model",
+            "created_at": CREATED_AT.isoformat(),
+        }
+    ]

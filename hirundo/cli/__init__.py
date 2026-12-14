@@ -3,18 +3,15 @@ import re
 import stat
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from enum import StrEnum
 from io import StringIO
 from pathlib import Path
-from typing import Annotated, TypeAlias, cast
+from typing import Annotated, TypeAlias
 from urllib.parse import urlparse
 
-import httpx
-import requests
 import typer
 from dotenv import dotenv_values, set_key, unset_key
-from rich.markup import escape
 
 from hirundo._credentials import (
     KeyringUnavailableError,
@@ -25,18 +22,29 @@ from hirundo._credentials import (
     with_default_scheme,
 )
 from hirundo._env import API_HOST, EnvLocation
-from hirundo._hirundo_error import HirundoError
 from hirundo.cli._common import (
+    RUN_COLUMNS,
+    CliInputError,
+    OutputFormat,
+    OutputOption,
+    RunRecord,
+    RunSummary,
+    check_and_emit_run,
     docs,
+    emit_if_json,
+    emit_rows,
     error,
     hirundo_epilog,
     make_app,
-    print_runs_table,
+    set_output_format,
     success,
-    validate_run_id,
     warn,
 )
-from hirundo.cli.dataset_qa import dataset_qa_app
+from hirundo.cli.dataset_qa import (
+    DATASET_QA_RUN_COLUMNS,
+    DatasetQaRunSummary,
+    dataset_qa_app,
+)
 from hirundo.cli.eval import eval_app
 from hirundo.cli.llm import llm_app
 from hirundo.cli.unlearning import unlearning_app
@@ -83,7 +91,7 @@ def _validate_env_value(var_name: str, var_value: str) -> None:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", var_name) is None:
         raise ValueError(f"Invalid environment variable name: {var_name!r}")
     if any(character in var_value for character in ("\r", "\n", "\0")):
-        raise ValueError(f"{var_name} must not contain line breaks or null bytes")
+        raise CliInputError(f"{var_name} must not contain line breaks or null bytes")
 
 
 def _read_secure_config(
@@ -99,7 +107,7 @@ def _read_secure_config(
     try:
         file_status = os.fstat(file_descriptor)
         if not stat.S_ISREG(file_status.st_mode):
-            raise ValueError(
+            raise CliInputError(
                 f"Configuration path must be a regular file: {dotenv_path}"
             )
         # Windows has no POSIX permission bits, and its os.fchmod (Python 3.13+)
@@ -280,7 +288,7 @@ def fix_api_host(api_host: str) -> str:
 
 def _save_api_key_to_file(
     api_key: str, api_host: str, env_location: EnvLocation | None = None
-) -> None:
+) -> str:
     # A keyring key takes precedence over the file, so it must be removed before
     # the file key is reported as active, and restored if the file write fails,
     # unless another run saved a keyring key meanwhile.
@@ -313,6 +321,7 @@ def _save_api_key_to_file(
             "whenever the keyring is available. To remove it, run `hirundo "
             "set-api-key --key-storage file` where the keyring works."
         )
+    return location
 
 
 def _save_api_key(
@@ -320,7 +329,7 @@ def _save_api_key(
     api_host: str,
     key_storage: KeyStorage,
     env_location: EnvLocation | None = None,
-) -> None:
+) -> str:
     if key_storage is not KeyStorage.FILE:
         try:
             backend_name = save_api_key_to_keyring(api_host, api_key)
@@ -343,17 +352,21 @@ def _save_api_key(
                 "API key saved to the operating-system keyring "
                 f"([bold]{backend_name}[/bold])."
             )
-            return
+            return "keyring"
 
-    _save_api_key_to_file(api_key, api_host, env_location)
-
-
-def _report_api_host_saved(saved_to: str) -> None:
-    success(f"API host saved to [bold]{_location_label(saved_to)}[/bold].")
+    return _save_api_key_to_file(api_key, api_host, env_location)
 
 
-def _save_api_host(api_host: str, env_location: EnvLocation | None = None) -> None:
-    _report_api_host_saved(upsert_env("HIRUNDO_API_HOST", api_host, env_location))
+def _report_api_host_saved(saved_to: str) -> str:
+    location = _location_label(saved_to)
+    success(f"API host saved to [bold]{location}[/bold].")
+    return location
+
+
+def _save_api_host(api_host: str, env_location: EnvLocation | None = None) -> str:
+    return _report_api_host_saved(
+        upsert_env("HIRUNDO_API_HOST", api_host, env_location)
+    )
 
 
 def _read_env_value(env_location: EnvLocation, var_name: str) -> str | None:
@@ -374,6 +387,7 @@ def _restore_env_value(
 def setup_api_key(
     api_key: _API_KEY_OPTION,
     key_storage: _KEY_STORAGE_OPTION = KeyStorage.AUTO,
+    output: OutputOption = OutputFormat.text,
 ):
     """
     Save the API key for the Hirundo SDK.
@@ -381,15 +395,22 @@ def setup_api_key(
     The key is stored in the operating-system keyring when one is available.
     Headless environments fall back to a private configuration file.
     """
-    _save_api_key(api_key, API_HOST, key_storage)
+    set_output_format(output)
+    location = _save_api_key(api_key, API_HOST, key_storage)
+    emit_if_json({"api_key_saved_to": location})
 
 
 @app.command("change-remote", epilog=hirundo_epilog, rich_help_panel=_CONFIG_PANEL)
-def change_api_remote(api_host: _API_HOST_OPTION):
+def change_api_remote(
+    api_host: _API_HOST_OPTION,
+    output: OutputOption = OutputFormat.text,
+):
     """
     Change the API server address (same URL as the Hirundo web interface).
     """
-    _save_api_host(fix_api_host(api_host))
+    set_output_format(output)
+    location = _save_api_host(fix_api_host(api_host))
+    emit_if_json({"api_host_saved_to": location})
 
 
 @app.command("setup", epilog=hirundo_epilog, rich_help_panel=_CONFIG_PANEL)
@@ -397,10 +418,12 @@ def setup(
     api_key: _API_KEY_OPTION,
     api_host: _API_HOST_OPTION,
     key_storage: _KEY_STORAGE_OPTION = KeyStorage.AUTO,
+    output: OutputOption = OutputFormat.text,
 ):
     """
     Setup the Hirundo Python SDK.
     """
+    set_output_format(output)
     _validate_env_value("HIRUNDO_API_HOST", api_host)
     _validate_env_value("HIRUNDO_API_KEY", api_key)
     normalized_api_host = fix_api_host(api_host)
@@ -413,7 +436,9 @@ def setup(
     previous_api_host = _read_env_value(env_location, "HIRUNDO_API_HOST")
     saved_to = upsert_env("HIRUNDO_API_HOST", normalized_api_host, env_location)
     try:
-        _save_api_key(api_key, normalized_api_host, key_storage, env_location)
+        key_location = _save_api_key(
+            api_key, normalized_api_host, key_storage, env_location
+        )
     except BaseException:
         try:
             if _read_env_value(env_location, "HIRUNDO_API_HOST") == normalized_api_host:
@@ -425,7 +450,8 @@ def setup(
                 "the old API key may still be saved. Run `hirundo setup` again."
             )
         raise
-    _report_api_host_saved(saved_to)
+    host_location = _report_api_host_saved(saved_to)
+    emit_if_json({"api_host_saved_to": host_location, "api_key_saved_to": key_location})
 
 
 @app.command("check-run", epilog=hirundo_epilog, rich_help_panel=_RUNS_PANEL)
@@ -435,35 +461,54 @@ def check_run(
         RunType,
         typer.Option("--run-type", "-t", help="Type of run to check."),
     ] = RunType.LLM_UNLEARNING,
+    output: OutputOption = OutputFormat.text,
 ):
     """
     Check the status of a run.
     """
-    validated_run_id = (
-        run_id if run_type is RunType.EXTERNAL_EVALUATION else validate_run_id(run_id)
-    )
+    set_output_format(output)
     if run_type is RunType.LLM_UNLEARNING:
         from hirundo.unlearning_llm import LlmUnlearningRun
 
-        print(LlmUnlearningRun.check_run_by_id(validated_run_id))
+        check_function = LlmUnlearningRun.check_run_by_id
     elif run_type is RunType.LLM_EVALUATION:
         from hirundo.llm_behavior_eval import LlmBehaviorEval
 
-        results = LlmBehaviorEval.check_run_by_id(validated_run_id)
-        if results is not None:
-            print(f"Run results saved to {results.cached_zip_path}")
+        check_function = LlmBehaviorEval.check_run_by_id
     elif run_type is RunType.EXTERNAL_EVALUATION:
         from hirundo.external_eval import ExternalEval
 
-        results = ExternalEval.check_run_by_id(validated_run_id)
-        if results is not None:
-            print(f"Run results saved to {results.cached_zip_path}")
+        check_function = ExternalEval.check_run_by_id
     else:
         from hirundo.dataset_qa import QADataset
 
-        results = QADataset.check_run_by_id(validated_run_id)
-        if results is not None:
-            print(f"Run results saved to {results.cached_zip_path}")
+        check_function = QADataset.check_run_by_id
+
+    results = check_and_emit_run(
+        run_id,
+        check_function,
+        validate=run_type is not RunType.EXTERNAL_EVALUATION,
+    )
+    if run_type is RunType.LLM_UNLEARNING and output is OutputFormat.text:
+        print(results)
+
+
+def _list_run_records(run_type: RunType) -> Sequence[RunRecord]:
+    """List the runs of one type that has no type-specific columns."""
+    if run_type is RunType.LLM_UNLEARNING:
+        from hirundo.unlearning_llm import LlmUnlearningRun
+
+        return LlmUnlearningRun.list()
+    from hirundo.llm_behavior_eval import EvalFramework, LlmBehaviorEval
+
+    eval_runs = LlmBehaviorEval.list_runs()
+    if run_type is RunType.LLM_EVALUATION:
+        return eval_runs
+    return [
+        run_record
+        for run_record in eval_runs
+        if run_record.framework is EvalFramework.INSPECT_EVALS
+    ]
 
 
 @app.command("list-runs", epilog=hirundo_epilog, rich_help_panel=_RUNS_PANEL)
@@ -472,86 +517,37 @@ def list_runs(
         RunType,
         typer.Option("--run-type", "-t", help="Type of runs to list."),
     ] = RunType.LLM_UNLEARNING,
+    output: OutputOption = OutputFormat.text,
 ):
     """
     List all runs available.
     """
-    if run_type is RunType.LLM_UNLEARNING:
-        from hirundo.unlearning_llm import LlmUnlearningRun
-
-        runs = LlmUnlearningRun.list()
-    elif run_type is RunType.LLM_EVALUATION:
-        from hirundo.llm_behavior_eval import LlmBehaviorEval
-
-        runs = LlmBehaviorEval.list_runs()
-    elif run_type is RunType.DATASET_QA:
+    set_output_format(output)
+    if run_type is RunType.DATASET_QA:
         from hirundo.dataset_qa import QADataset
 
-        runs = QADataset.list_runs()
-    else:
-        from hirundo.llm_behavior_eval import EvalFramework, LlmBehaviorEval
-
-        runs = [
-            run
-            for run in LlmBehaviorEval.list_runs()
-            if run.framework is EvalFramework.INSPECT_EVALS
-        ]
-
-    columns = ("Name", "Run ID", "Status", "Created At")
-    rows = []
-    for run_record in runs:
-        row = (
-            str(run_record.name),
-            str(run_record.run_id),
-            str(run_record.status),
-            run_record.created_at.isoformat(),
+        emit_rows(
+            "Runs:",
+            DATASET_QA_RUN_COLUMNS,
+            [
+                DatasetQaRunSummary.from_dataset_qa_run(run_record)
+                for run_record in QADataset.list_runs()
+            ],
         )
-        if run_type is RunType.DATASET_QA:
-            from hirundo.dataset_qa import DataQARunOut
-
-            dataset_qa_run = cast("DataQARunOut", run_record)
-            if hasattr(dataset_qa_run, "run_args") and dataset_qa_run.run_args:
-                row += (dataset_qa_run.run_args.model_dump_json(),)
-            else:
-                row += ("",)
-        rows.append(row)
-
-    if run_type is RunType.DATASET_QA:
-        columns += ("Run Args",)
-    print_runs_table("Runs:", columns, rows)
-
-
-_HTTP_ERROR_HINTS = {
-    401: "Check your API key: run `hirundo setup` or set HIRUNDO_API_KEY.",
-    403: "Your API key does not have access to this resource.",
-    404: "Check the run ID, and that this API host offers this feature "
-    "(`hirundo change-remote` switches hosts).",
-}
-
-
-def _describe_http_error(http_error: requests.HTTPError) -> str:
-    response = http_error.response
-    hint = _HTTP_ERROR_HINTS.get(response.status_code) if response is not None else None
-    return f"{http_error}. {hint}" if hint else str(http_error)
+        return
+    emit_rows(
+        "Runs:",
+        RUN_COLUMNS,
+        [
+            RunSummary.from_run_record(run_record)
+            for run_record in _list_run_records(run_type)
+        ],
+    )
 
 
 def main() -> None:
-    """Run the CLI, showing setup, API, and run errors as one line, not a traceback."""
-    try:
-        app()
-    except HirundoError as sdk_error:
-        message = str(sdk_error)
-    except requests.HTTPError as http_error:
-        message = _describe_http_error(http_error)
-    except (requests.ConnectionError, httpx.TransportError):
-        message = (
-            f"Could not reach the Hirundo API host {API_HOST}. Check your network "
-            "connection, or switch hosts with `hirundo change-remote`."
-        )
-    else:
-        return
-    error(escape(message))
-    raise SystemExit(1) from None
+    """Run the CLI; its command groups show errors as one line, not a traceback."""
+    app()
 
 
 typer_click_object = typer.main.get_command(app)

@@ -4,3 +4,10 @@ class HirundoError(Exception):
     """
 
     pass
+
+
+class InvalidApiResponseError(HirundoError, ValueError):
+    """The Hirundo API answered successfully, but without the expected content.
+
+    Subclasses ``ValueError``, which the SDK raised for these responses before.
+    """

@@ -1,25 +1,53 @@
-from typing import Annotated
+from typing import Annotated, Self
 
 import typer
 
 from hirundo.cli._common import (
     ArchivedOption,
+    OutputFormat,
+    OutputOption,
+    RunSummary,
     WaitOption,
+    check_and_emit_run,
+    emit_rows,
     enum_or_raw_value,
     enum_values,
-    error,
+    fail,
     hirundo_epilog,
     make_app,
-    print_runs_table,
-    report_results,
     report_run_started,
     require_exactly_one,
+    set_output_format,
     validate_enum,
     validate_run_id,
-    wait_or_notify,
+    wait_and_emit_run,
 )
-from hirundo.llm_behavior_eval import PresetType
+from hirundo.llm_behavior_eval import EvalRunRecord, PresetType
 from hirundo.llm_bias_type import BBQBiasType, UnqoverBiasType
+
+
+class EvalRunSummary(RunSummary):
+    """One row of an evaluation run listing, with its framework and preset."""
+
+    framework: str | None
+    preset: str | None
+
+    @classmethod
+    def from_eval_run(cls, run_record: EvalRunRecord) -> Self:
+        """Summarize an evaluation run for list output.
+
+        Args:
+            run_record: Run returned by ``LlmBehaviorEval.list_runs``.
+
+        Returns:
+            The run's name, ID, status, framework, preset and creation time.
+        """
+        return cls(
+            **RunSummary.from_run_record(run_record).model_dump(),
+            framework=enum_or_raw_value(run_record.framework),
+            preset=enum_or_raw_value(run_record.preset_type),
+        )
+
 
 eval_app = make_app("eval", "Launch and monitor LLM behavior evaluation runs.")
 
@@ -60,12 +88,14 @@ def eval_run(
         typer.Option("--name", help="Optional name for this evaluation run."),
     ] = None,
     wait: WaitOption = True,
+    output: OutputOption = OutputFormat.text,
 ):
     """
     Launch an LLM behavior evaluation run.
 
     Either --model-id or --source-run-id must be provided.
     """
+    set_output_format(output)
     from hirundo.llm_behavior_eval import EvalRunInfo, LlmBehaviorEval, ModelOrRun
 
     require_exactly_one(("--model-id", model_id), ("--source-run-id", source_run_id))
@@ -81,8 +111,7 @@ def eval_run(
             supported_presets = ", ".join(
                 supported_preset.value for supported_preset in _BIAS_TYPES_BY_PRESET
             )
-            error(f"--bias-type is only supported for presets: {supported_presets}.")
-            raise typer.Exit(code=1)
+            fail(f"--bias-type is only supported for presets: {supported_presets}.")
     elif bias_type is None:
         # The evaluation worker requires a bias type for these presets.
         validated_bias_type = bias_type_enum.ALL
@@ -100,41 +129,44 @@ def eval_run(
     run_id = LlmBehaviorEval.launch_eval_run(model_or_run, run_info)
     report_run_started("Eval", run_id)
 
-    wait_or_notify(run_id, LlmBehaviorEval.check_run_by_id, "eval", wait)
+    wait_and_emit_run(run_id, LlmBehaviorEval.check_run_by_id, "eval", wait)
 
 
 @eval_app.command("list", epilog=hirundo_epilog)
-def eval_list(archived: ArchivedOption = False):
+def eval_list(
+    archived: ArchivedOption = False,
+    output: OutputOption = OutputFormat.text,
+):
     """
     List LLM behavior evaluation runs.
     """
+    set_output_format(output)
     from hirundo.llm_behavior_eval import LlmBehaviorEval
 
-    runs = LlmBehaviorEval.list_runs(archived=archived)
-    print_runs_table(
+    run_records = LlmBehaviorEval.list_runs(archived=archived)
+    emit_rows(
         "Eval Runs:",
-        ("Run ID", "Name", "Status", "Framework", "Preset", "Created At"),
         [
-            (
-                str(run.run_id),
-                str(run.name),
-                str(run.status),
-                enum_or_raw_value(run.framework),
-                enum_or_raw_value(run.preset_type),
-                run.created_at.isoformat(),
-            )
-            for run in runs
+            ("Run ID", "run_id"),
+            ("Name", "name"),
+            ("Status", "status"),
+            ("Framework", "framework"),
+            ("Preset", "preset"),
+            ("Created At", "created_at"),
         ],
+        [EvalRunSummary.from_eval_run(run_record) for run_record in run_records],
     )
 
 
 @eval_app.command("check", epilog=hirundo_epilog)
 def eval_check(
     run_id: Annotated[str, typer.Argument(help="The run ID to check.")],
+    output: OutputOption = OutputFormat.text,
 ):
     """
     Check the status of an LLM evaluation run and stream progress.
     """
+    set_output_format(output)
     from hirundo.external_eval import ExternalEval
     from hirundo.llm_behavior_eval import EvalFramework, LlmBehaviorEval
 
@@ -145,4 +177,4 @@ def eval_check(
         if run_info.framework is EvalFramework.INSPECT_EVALS
         else LlmBehaviorEval.check_run_by_id
     )
-    report_results(check_fn(validated_run_id))
+    check_and_emit_run(validated_run_id, check_fn, validate=False)

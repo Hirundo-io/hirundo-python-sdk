@@ -77,12 +77,13 @@ class TestWaitOrNotify:
         assert wait_or_notify("run-1", check_fn, "dataset-qa", wait=True) is result
         check_fn.assert_called_once_with("run-1")
 
-    def test_wait_true_prints_results_path_when_present(self, console_print: Mock):
+    def test_wait_true_prints_results_path_when_present(
+        self, capsys: pytest.CaptureFixture[str]
+    ):
         result = MagicMock(cached_zip_path="cache/run-1.zip")
         check_fn = MagicMock(return_value=result)
         wait_or_notify("run-1", check_fn, "dataset-qa", wait=True)
-        printed = " ".join(str(call) for call in console_print.call_args_list)
-        assert "cache/run-1.zip" in printed
+        assert capsys.readouterr().out == "Run results saved to cache/run-1.zip\n"
 
     def test_wait_true_no_print_when_results_none(self, console_print: Mock):
         check_fn = MagicMock(return_value=None)

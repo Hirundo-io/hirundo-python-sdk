@@ -26,6 +26,7 @@ import httpx
 import pytest
 import requests
 from hirundo import HirundoError
+from hirundo._hirundo_error import InvalidApiResponseError
 from hirundo._llm_sources import HuggingFaceTransformersModel, LocalTransformersModel
 from hirundo._timeouts import MODIFY_TIMEOUT, READ_TIMEOUT, SSE_TIMEOUT
 from hirundo.unlearning_llm import (
@@ -581,7 +582,9 @@ def test_launch_rejects_response_without_run_id(
 ) -> None:
     fake_api.add("POST", "/unlearning-llm/run/7", **response_kwargs)
 
-    with pytest.raises(ValueError, match="No run ID returned from launch request"):
+    with pytest.raises(
+        InvalidApiResponseError, match="No run ID returned from launch request"
+    ):
         LlmUnlearningRun.launch(
             model_id=7, run_info=LlmRunInfo(target_behaviors=[SecurityBehavior()])
         )

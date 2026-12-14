@@ -1,10 +1,13 @@
 import io
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hirundo import unzip
 from hirundo._dataframe import has_pandas, has_polars
+from hirundo._hirundo_error import InvalidApiResponseError
 from hirundo.unzip import (
     download_and_extract_llm_behavior_eval_zip,
     download_and_extract_zip,
@@ -230,6 +233,39 @@ def test_download_external_eval_zip_populates_summary_brief(
     )
 
     assert results.summary_brief is not None
+
+
+@pytest.mark.parametrize(
+    "download_results",
+    [
+        lambda: download_external_eval_zip(
+            "test-run-id", "https://example.com/results.zip"
+        ),
+        lambda: download_and_extract_llm_behavior_eval_zip(
+            "test-run-id",
+            "https://example.com/results.zip",
+            "org/model",
+            response_model_folder="model",
+        ),
+    ],
+    ids=["external-eval", "llm-behavior-eval"],
+)
+def test_eval_zip_without_summary_raises_invalid_api_response(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    download_results: Callable[[], Any],
+) -> None:
+    empty_zip = io.BytesIO()
+    with zipfile.ZipFile(empty_zip, "w") as archive:
+        archive.writestr("responses/other.csv", "")
+    monkeypatch.setattr(
+        "hirundo.unzip.requests.get",
+        lambda *args, **kwargs: _FakeStreamingResponse(empty_zip.getvalue()),
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+
+    with pytest.raises(InvalidApiResponseError, match="summary_brief.csv"):
+        download_results()
 
 
 def test_download_zip_to_cache_removes_partial_download_on_error(

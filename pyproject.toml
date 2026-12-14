@@ -32,8 +32,9 @@ dependencies = [
     #  ⬆️ Required to fix vulnerability CVE-2026-28684
     "keyring>=25.7.0",
     "types-requests>=2.31.0",
-    "typer>=0.23.0",
-    #  ⬆️ Required for `int | None` options and to hide local variables in tracebacks
+    "typer>=0.26.0",
+    #  ⬆️ Required for `int | None` options, to hide local variables in tracebacks,
+    #  and for the bundled Click (`typer._click`) that the CLI's JSON output uses
     "httpx>=0.27.0",
     "stamina>=24.2.0",
     "httpx-sse>=0.4.0",
