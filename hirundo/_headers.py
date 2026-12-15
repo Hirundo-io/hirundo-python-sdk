@@ -1,4 +1,4 @@
-from hirundo._env import API_KEY, check_api_key
+from hirundo._env import API_KEY, check_api_host, check_api_key
 
 HIRUNDO_API_VERSION = "0.3"
 
@@ -9,6 +9,7 @@ _json_headers = {
 
 
 def _get_auth_headers():
+    check_api_host()
     check_api_key()
     return {
         "Authorization": f"Bearer {API_KEY}",

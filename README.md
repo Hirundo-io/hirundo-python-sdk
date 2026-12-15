@@ -67,7 +67,12 @@ When a key is saved successfully to the keyring, the CLI removes
 `HIRUNDO_API_KEY` from the active configuration file. Existing configuration
 files remain readable for backward compatibility. Conversely, selecting file
 storage removes any older keyring entry for the same normalized API host so a
-stale key cannot take precedence.
+stale key cannot take precedence. If the keyring is locked or refuses to remove
+that entry, the CLI does not save the new key; unlock the keyring and try again.
+On Windows, the private file's access-control list grants only your user. If
+the file's permissions cannot be set, for example on a drive that has none, the
+CLI leaves the file unchanged when it would contain the API key, and otherwise
+saves it with a warning.
 
 ## Quickstart examples
 

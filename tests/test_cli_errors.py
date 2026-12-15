@@ -1,9 +1,11 @@
 import sys
 from collections.abc import Generator
+from unittest.mock import Mock
 
 import httpx
 import pytest
 import requests
+from hirundo import _http as sdk_http
 from hirundo.cli import main
 from hirundo.unlearning_llm import LlmModel
 from httpx_sse import ServerSentEvent
@@ -94,6 +96,37 @@ def test_missing_api_key_prints_one_line(
 
     assert "Hirundo API key is not configured" in output
     assert "hirundo setup" in output
+
+
+def test_invalid_api_host_prints_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        "hirundo._env._api_host_problem",
+        "API host must be a valid HTTP or HTTPS address.",
+    )
+
+    output = _run_cli_error(monkeypatch, capsys, "set-api-key", "--api-key", "secret")
+
+    assert "API host is invalid" in output
+    assert "hirundo change-remote" in output
+
+
+def test_invalid_api_host_stops_unauthenticated_request_with_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        "hirundo._env._api_host_problem",
+        "API host must be a valid HTTP or HTTPS address.",
+    )
+    send_request = Mock()
+    monkeypatch.setattr(sdk_http._SESSION, "request", send_request)
+
+    # `--refusal` first reads the public API config, which sends no auth headers.
+    output = _run_cli_error(monkeypatch, capsys, "unlearning", "run", "1", "--refusal")
+
+    assert "API host is invalid" in output
+    send_request.assert_not_called()
 
 
 @pytest.mark.parametrize(

@@ -79,14 +79,21 @@ def _normalize_api_base_url(api_host: str) -> str:
     return origin + urlparse(with_default_scheme(api_host)).path.rstrip("/")
 
 
-API_HOST = _normalize_api_base_url(
-    cast(
-        "str",
-        _get_env_with_deprecation(
-            "HIRUNDO_API_HOST", "API_HOST", default="https://api.hirundo.io"
-        ),
+# An invalid host must not break `import hirundo` or the CLI commands that fix it,
+# so the problem is kept here and raised by `check_api_host` when the host is used.
+_api_host_problem: str | None = None
+try:
+    API_HOST = _normalize_api_base_url(
+        cast(
+            "str",
+            _get_env_with_deprecation(
+                "HIRUNDO_API_HOST", "API_HOST", default="https://api.hirundo.io"
+            ),
+        )
     )
-)
+except ValueError as api_host_error:
+    API_HOST = ""
+    _api_host_problem = str(api_host_error)
 API_KEY = _resolve_api_key(
     API_HOST, api_key_from_environment, legacy_api_key_from_environment
 )
@@ -97,6 +104,25 @@ EXTERNAL_EVAL_ALLOWED_DOWNLOAD_ORIGINS = tuple(
     )
     if origin.strip()
 )
+
+
+class InvalidApiHostError(HirundoError, ValueError):
+    """Raised when the configured API host is not a valid HTTP or HTTPS address."""
+
+
+def check_api_host() -> None:
+    """Raise a readable error when the configured API host is invalid.
+
+    Raises:
+        InvalidApiHostError: `HIRUNDO_API_HOST` (or the legacy `API_HOST`) is not
+            a valid HTTP or HTTPS address.
+    """
+    if _api_host_problem is not None:
+        raise InvalidApiHostError(
+            f"The configured Hirundo API host is invalid: {_api_host_problem} "
+            "Set HIRUNDO_API_HOST to the address of the Hirundo web interface, "
+            "or run `hirundo change-remote`."
+        )
 
 
 class MissingApiKeyError(HirundoError, ValueError):

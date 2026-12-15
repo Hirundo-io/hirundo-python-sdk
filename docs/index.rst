@@ -44,7 +44,12 @@ and configuration files. Use ``--key-storage keyring`` to require a keyring or
 macOS, Windows, Secret Service, KWallet, and libsecret stores are accepted;
 plaintext and unknown backends are rejected. Selecting file storage removes an
 older keyring entry for the same API host to prevent stale credentials from
-taking precedence.
+taking precedence. If the keyring is locked or refuses to remove that entry,
+the CLI does not save the new key; unlock the keyring and try again. On
+Windows, the private file's access-control list grants only your user. If the
+file's permissions cannot be set, for example on a drive that has none, the CLI
+leaves the file unchanged when it would contain the API key, and otherwise
+saves it with a warning.
 
 LLM behavior unlearning
 -----------------------
