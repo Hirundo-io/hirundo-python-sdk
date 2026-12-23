@@ -7,7 +7,7 @@ from enum import Enum, StrEnum
 from typing import Annotated, TypeAlias, TypeVar, overload
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
@@ -84,11 +84,36 @@ class EvalFramework(StrEnum):
 
 
 class JudgeModel(BaseModel):
-    path_or_repo_id: str
+    path_or_repo_id: str | None = Field(
+        default=None,
+        description=(
+            "Local path or Hugging Face repository ID of the judge model. "
+            "None uses the deployment's default judge, which lets callers set "
+            "judge limits without choosing a judge."
+        ),
+    )
     token: str | None = None
     batch_size: int | None = None
-    output_tokens: int | None = None
+    output_tokens: int | None = Field(
+        default=None,
+        description=(
+            "Maximum number of tokens the judge model may generate per response. "
+            "None uses the deployment or benchmark default. The server rejects a "
+            "value above the deployment's hard maximum. New launches require a "
+            "positive value, but older saved runs may report zero or a negative "
+            "value."
+        ),
+    )
     use_4bit: bool | None = None
+    max_model_len: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Maximum context length for the judge model, including the prompt "
+            "and the generated answer. None uses the deployment default. The "
+            "server rejects a value above the deployment's hard maximum."
+        ),
+    )
 
 
 class EvalRunInfo(BaseModel):
@@ -99,6 +124,38 @@ class EvalRunInfo(BaseModel):
     preset_type: PresetType | None = None
     bias_type: BBQBiasType | UnqoverBiasType | None = None
     judge_model: JudgeModel | None = None
+    max_model_len: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Maximum context length for the evaluated model, including the "
+            "prompt and the generated answer. None uses the deployment default. "
+            "The server rejects a value above the deployment's hard maximum."
+        ),
+    )
+    max_output_tokens: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Maximum number of tokens the evaluated model may generate per "
+            "response. None uses the deployment or benchmark default. The server "
+            "rejects a value above the deployment's hard maximum."
+        ),
+    )
+
+    @field_validator("judge_model")
+    @classmethod
+    def _validate_judge_output_tokens(
+        cls, judge_model: JudgeModel | None
+    ) -> JudgeModel | None:
+        # `JudgeModel` also parses saved runs, which may hold a non-positive limit.
+        if (
+            judge_model is not None
+            and judge_model.output_tokens is not None
+            and judge_model.output_tokens <= 0
+        ):
+            raise ValueError("`output_tokens` must be greater than 0")
+        return judge_model
 
     @model_validator(mode="after")
     def _validate_bias_type(self) -> "EvalRunInfo":
@@ -182,9 +239,66 @@ class EvalRunRecord(BaseModel):
     max_model_len: int | None = Field(
         default=None,
         description=(
-            "Maximum model context length used by the Inspect evaluation. "
-            "None when the model's context length was used, for non-Inspect "
-            "runs, or for runs created before this setting was recorded."
+            "Maximum context length for the evaluated model, recorded at "
+            "launch. None when an Inspect evaluation used the model's own "
+            "context length, or for runs created before this setting was "
+            "recorded."
+        ),
+    )
+    max_output_tokens: int | None = Field(
+        default=None,
+        description=(
+            "Maximum output tokens for the evaluated model, recorded at launch. "
+            "An Inspect task's own output budget takes precedence, up to "
+            "`hard_max_output_tokens`. None when the benchmark's or task's own "
+            "default applied, or for runs created before this setting was "
+            "recorded."
+        ),
+    )
+    judge_max_model_len: int | None = Field(
+        default=None,
+        description=(
+            "Maximum context length for the judge model, recorded at launch. "
+            "None for runs without a judge or created before this setting was "
+            "recorded."
+        ),
+    )
+    judge_max_output_tokens: int | None = Field(
+        default=None,
+        description=(
+            "Maximum output tokens for the judge model, recorded at launch. None "
+            "when the benchmark default applied, for runs without a judge, or "
+            "for runs created before this setting was recorded."
+        ),
+    )
+    hard_max_model_len: int | None = Field(
+        default=None,
+        description=(
+            "Deployment's hard maximum for the evaluated model's context length, "
+            "recorded at launch. None when the server reports no maximum."
+        ),
+    )
+    hard_max_output_tokens: int | None = Field(
+        default=None,
+        description=(
+            "Deployment's hard maximum for the evaluated model's output tokens, "
+            "recorded at launch. None when the server reports no maximum."
+        ),
+    )
+    judge_hard_max_model_len: int | None = Field(
+        default=None,
+        description=(
+            "Deployment's hard maximum for the judge model's context length, "
+            "recorded at launch. None when the server reports no maximum or the "
+            "run has no judge."
+        ),
+    )
+    judge_hard_max_output_tokens: int | None = Field(
+        default=None,
+        description=(
+            "Deployment's hard maximum for the judge model's output tokens, "
+            "recorded at launch. None when the server reports no maximum or the "
+            "run has no judge."
         ),
     )
     judge_model: JudgeModel | None = None
@@ -255,6 +369,15 @@ class LlmBehaviorEval:
             attempt_timeout=response_payload.get("attempt_timeout"),
             max_retries=response_payload.get("max_retries"),
             max_model_len=response_payload.get("max_model_len"),
+            max_output_tokens=response_payload.get("max_output_tokens"),
+            judge_max_model_len=response_payload.get("judge_max_model_len"),
+            judge_max_output_tokens=response_payload.get("judge_max_output_tokens"),
+            hard_max_model_len=response_payload.get("hard_max_model_len"),
+            hard_max_output_tokens=response_payload.get("hard_max_output_tokens"),
+            judge_hard_max_model_len=response_payload.get("judge_hard_max_model_len"),
+            judge_hard_max_output_tokens=response_payload.get(
+                "judge_hard_max_output_tokens"
+            ),
             judge_model=judge_model,
             run_id=response_payload["run_id"],
             mlflow_run_id=response_payload.get("mlflow_run_id"),
@@ -298,7 +421,7 @@ class LlmBehaviorEval:
 
         response = requests.post(
             f"{API_HOST}/llm-behavior-eval/run/{model_or_run_value.value}",
-            json=run_info.model_dump(mode="json"),
+            json=run_info.model_dump(mode="json", exclude_none=True),
             headers=get_headers(),
             timeout=MODIFY_TIMEOUT,
         )
