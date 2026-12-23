@@ -51,8 +51,11 @@ class ExternalEvalRunInfo(BaseModel):
         gt=0,
         strict=True,
         description=(
-            "Maximum model context length for the evaluation. "
-            "Omit or set None to use the model's context length."
+            "Maximum context length for the evaluated model, including the "
+            "prompt and the generated answer. Omit or set None to use the "
+            "deployment default or, without one, the model's own context length "
+            "up to the deployment's hard maximum. The server rejects a value "
+            "above that maximum."
         ),
     )
     max_output_tokens: int | None = Field(
@@ -60,10 +63,11 @@ class ExternalEvalRunInfo(BaseModel):
         gt=0,
         strict=True,
         description=(
-            "Maximum number of tokens the evaluated model may generate per "
-            "response. Omit or set None to use the deployment default. A "
-            "deployment may lock this limit, in which case the server rejects "
-            "a value."
+            "Default maximum number of tokens the evaluated model may generate "
+            "per response. A task that sets its own output budget keeps it, up "
+            "to the deployment's hard maximum. Omit or set None to use the "
+            "deployment default. The server rejects a value above the hard "
+            "maximum."
         ),
     )
 
