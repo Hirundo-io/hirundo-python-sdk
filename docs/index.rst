@@ -13,7 +13,7 @@ Welcome to the ``hirundo`` client library documentation. This SDK connects to th
 Hirundo platform and provides APIs for:
 
 - LLM behavior unlearning runs (reducing bias, prompt injections and other unwanted behaviors).
-- LLM behavior eval runs (measuring bias, hallucination, prompt injection, and more).
+- LLM behavior eval runs (measuring bias and hallucination).
 - Dataset QA for machine learning datasets.
 
 Getting started
@@ -66,13 +66,30 @@ Example:
 LLM behavior eval
 -----------------
 
-Run standardized evaluations over an LLM or an unlearning run to quantify
-behavior changes (bias, hallucination, prompt injections, and more).
+The server runs Inspect against a registered model or a completed unlearning
+run. Choose ``BBQ_BIAS``, ``BBQ_UNBIAS``, ``UNQOVER_BIAS``, ``HALU_EVAL`` or
+``MED_HALLU``. Only BBQ and UNQOVER accept a bias type. Omitting it selects
+``ALL``. The SDK does not install an evaluation runtime.
 
-Example:
+For example, launch a run with
+``hirundo eval run --model-id 123 --preset BBQ_BIAS --bias-type GENDER``
+or use Python as shown below.
 
 .. literalinclude:: llm_behavior_eval_example.py
    :language: python
+
+The result's ``cached_zip_path`` points to the original download, including
+native Inspect logs in ``responses/logs/``. With pandas or polars installed,
+``summary_brief`` contains the rows of ``responses/summary_brief.csv``.
+Use the reported metric, score and runtime for each benchmark. Inspect scores
+start a new baseline and cannot be compared directly with historical reductions.
+
+Historical runs retain their preset names and metrics in list and detail
+responses. Open older model-folder archives directly. The SDK no longer
+parses those summaries or provides a full CSV. The injection, XSTest,
+OR-Bench and CCPC-500 presets cannot be launched. Check the external catalogue
+for separately available tasks. OR-Bench Hard-1K is only a subset, and
+CCPC-500 has no replacement.
 
 External evaluations
 --------------------

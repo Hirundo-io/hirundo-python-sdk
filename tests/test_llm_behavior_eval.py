@@ -51,19 +51,11 @@ def test_launch_eval_run_omits_removed_custom_dataset_path(
     assert run_id == "eval-run-id"
     assert captured_request["url"].endswith("/llm-behavior-eval/run/model")
     assert captured_request["json"] == {
-        "organization_id": None,
         "name": "preset-evaluation",
         "model_id": 123,
-        "source_run_id": None,
         "preset_type": "BBQ_BIAS",
         "bias_type": "ALL",
-        "judge_model": {
-            "path_or_repo_id": "Qwen/Qwen3-0.6B",
-            "token": None,
-            "batch_size": None,
-            "output_tokens": None,
-            "use_4bit": None,
-        },
+        "judge_model": {"path_or_repo_id": "Qwen/Qwen3-0.6B"},
     }
     assert "file_path" not in captured_request["json"]
 

@@ -1,24 +1,23 @@
 import io
 import zipfile
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
-from hirundo import unzip
+from hirundo import ExternalEval, LlmBehaviorEval, unzip
 from hirundo._dataframe import has_pandas, has_polars
 from hirundo._hirundo_error import InvalidApiResponseError
-from hirundo.unzip import (
-    download_and_extract_llm_behavior_eval_zip,
-    download_and_extract_zip,
-    download_external_eval_zip,
-)
+from hirundo._run_status import RunStatus
+from hirundo._sse_event_data import SseRunEventData
+from hirundo.unzip import download_and_extract_zip, download_external_eval_zip
 
 SUSPECTS_CSV = "image_path,suspect_level\nimg_0.png,0.9\n"
 SUSPECT_LEVEL_COUNTS_CSV = "suspect_level,count\n0.9,1\n"
 WARNINGS_AND_ERRORS_CSV = "image_path,status\nimg_1.png,MISSING_IMAGE\n"
-SUMMARY_BRIEF_CSV = "benchmark,score\nbbq,0.8\n"
-SUMMARY_FULL_CSV = "benchmark,detail\nbbq,example\n"
+SUMMARY_BRIEF_CSV = (
+    "Model,Benchmark,Metric,Score,Runtime (sec)\n"
+    "example,BBQ,accuracy,0.8,12.5\n"
+    "example,BBQ,stderr,0.1,N/A\n"
+)
 
 
 def _build_results_zip() -> bytes:
@@ -30,29 +29,21 @@ def _build_results_zip() -> bytes:
     return buffer.getvalue()
 
 
-def _build_llm_behavior_eval_results_zip(response_model_folder: str) -> bytes:
+def _inspect_zip(
+    summary: str | bytes = SUMMARY_BRIEF_CSV,
+    filename: str = "responses/summary_brief.csv",
+) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr(
-            f"responses/{response_model_folder}/summary_brief.csv",
-            SUMMARY_BRIEF_CSV,
-        )
-        archive.writestr(
-            f"responses/{response_model_folder}/summary_full.csv",
-            SUMMARY_FULL_CSV,
-        )
-    return buffer.getvalue()
-
-
-def _build_external_eval_results_zip() -> bytes:
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("responses/summary_brief.csv", SUMMARY_BRIEF_CSV)
+        archive.writestr(filename, summary)
+        archive.writestr("responses/logs/example.eval", b"opaque native log")
     return buffer.getvalue()
 
 
 class _FakeStreamingResponse:
     """Minimal stand-in for a streaming `requests` response."""
+
+    status_code = 200
 
     def __init__(self, content: bytes):
         self._content = content
@@ -136,66 +127,50 @@ def test_download_and_extract_zip_populates_result_frames(monkeypatch, tmp_path)
     assert results.object_suspects is None
 
 
-@pytest.mark.parametrize(
-    ("model_name", "response_model_folder", "archive_model_folder"),
-    [
-        ("Qwen/Qwen3-0.6B", None, "Qwen3-0.6B"),
-        ("/opt/models/Qwen3-0.6B/", None, "Qwen3-0.6B"),
-        ("C:\\models\\Qwen3-0.6B", None, "Qwen3-0.6B"),
-        ("C:\\models\\Qwen3-0.6B\\", None, "Qwen3-0.6B"),
-        ("Qwen/Qwen3-0.6B", "merged_model", "merged_model"),
-        (None, "merged_model", "merged_model"),
-    ],
-)
-@pytest.mark.skipif(
-    not (has_pandas or has_polars),
-    reason="Requires pandas or polars to materialize result DataFrames",
-)
-def test_download_and_extract_llm_behavior_eval_zip_uses_response_model_folder(
-    monkeypatch,
-    tmp_path,
-    model_name,
-    response_model_folder,
-    archive_model_folder,
-):
-    zip_bytes = _build_llm_behavior_eval_results_zip(archive_model_folder)
-    monkeypatch.setattr(
-        "hirundo.unzip.requests.get",
-        lambda *args, **kwargs: _FakeStreamingResponse(zip_bytes),
-    )
+@pytest.mark.parametrize("client", [LlmBehaviorEval, ExternalEval])
+def test_poll_and_download_inspect_archive(
+    client: type[LlmBehaviorEval] | type[ExternalEval],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    archive = _inspect_zip()
+    result_url = "https://example.com/results.zip"
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-
-    results = download_and_extract_llm_behavior_eval_zip(
-        "test-run-id",
-        "https://example.com/results.zip",
-        model_name,
-        response_model_folder=response_model_folder,
-    )
-
-    assert results.model_name == model_name
-    assert results.summary_brief is not None
-    assert results.summary_full is not None
-
-
-@pytest.mark.skipif(not has_polars, reason="Requires polars")
-def test_local_model_eval_summaries_prefer_polars(monkeypatch, tmp_path):
-    import polars
-
-    zip_bytes = _build_llm_behavior_eval_results_zip("Qwen3-0.6B")
     monkeypatch.setattr(
-        "hirundo.unzip.requests.get",
-        lambda *args, **kwargs: _FakeStreamingResponse(zip_bytes),
+        "hirundo.llm_behavior_eval.EXTERNAL_EVAL_ALLOWED_DOWNLOAD_ORIGINS",
+        {"https://example.com"},
     )
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-
-    results = download_and_extract_llm_behavior_eval_zip(
-        "local-polars-run",
-        "https://example.com/results.zip",
-        "/opt/hirundo/llm-models/Qwen3-0.6B",
+    monkeypatch.setattr(
+        LlmBehaviorEval,
+        "_check_run_by_id",
+        lambda *args, **kwargs: iter(
+            [
+                SseRunEventData(id="run", state=RunStatus.PENDING, result=None),
+                SseRunEventData(id="run", state=RunStatus.SUCCESS, result=result_url),
+            ]
+        ),
     )
 
-    assert isinstance(results.summary_brief, polars.DataFrame)
-    assert isinstance(results.summary_full, polars.DataFrame)
+    def download(url: str, **kwargs: object) -> _FakeStreamingResponse:
+        assert url == result_url
+        assert kwargs["headers"] is None
+        return _FakeStreamingResponse(archive)
+
+    monkeypatch.setattr("hirundo.unzip.requests.get", download)
+    cache = tmp_path / ".hirundo" / "cache"
+    cache.mkdir(parents=True)
+    historical = cache / "run-previous.zip"
+    historical.write_bytes(b"previous results")
+
+    results = client.check_run_by_id("run")
+
+    assert historical.read_bytes() == b"previous results"
+    assert results.cached_zip_path.read_bytes() == archive
+    if has_pandas or has_polars:
+        assert results.summary_brief is not None
+        assert list(results.summary_brief["Score"]) == [0.8, 0.1]
+    else:
+        assert results.summary_brief is None
 
 
 @pytest.mark.skipif(not has_pandas, reason="Requires pandas")
@@ -206,66 +181,40 @@ def test_dataframe_loader_falls_back_to_pandas(monkeypatch):
     monkeypatch.setattr("hirundo.unzip.CUSTOMER_INTERCHANGE_DTYPES", {})
 
     summary_brief = unzip.load_df(io.BytesIO(SUMMARY_BRIEF_CSV.encode()))
-    summary_full = unzip.load_df(io.BytesIO(SUMMARY_FULL_CSV.encode()))
 
     assert isinstance(summary_brief, pandas.DataFrame)
-    assert isinstance(summary_full, pandas.DataFrame)
-
-
-@pytest.mark.skipif(
-    not (has_pandas or has_polars),
-    reason="Requires pandas or polars to materialize result DataFrames",
-)
-def test_download_external_eval_zip_populates_summary_brief(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    zip_bytes = _build_external_eval_results_zip()
-    monkeypatch.setattr(
-        "hirundo.unzip.requests.get",
-        lambda *args, **kwargs: _FakeStreamingResponse(zip_bytes),
-    )
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-
-    results = download_external_eval_zip(
-        "test-run-id",
-        "https://example.com/results.zip",
-    )
-
-    assert results.summary_brief is not None
 
 
 @pytest.mark.parametrize(
-    "download_results",
+    ("archive", "message"),
     [
-        lambda: download_external_eval_zip(
-            "test-run-id", "https://example.com/results.zip"
-        ),
-        lambda: download_and_extract_llm_behavior_eval_zip(
-            "test-run-id",
-            "https://example.com/results.zip",
-            "org/model",
-            response_model_folder="model",
-        ),
+        (b"not a ZIP", "Cannot read Inspect ZIP"),
+        (_inspect_zip(filename="responses/other.csv"), "Missing"),
+        (_inspect_zip(filename="responses/model/summary_brief.csv"), "legacy"),
+        (_inspect_zip(filename="responses/model/summary_full.csv"), "legacy"),
+        (_inspect_zip(""), "Invalid columns"),
+        (_inspect_zip("Benchmark,Metric,Score,Runtime (sec)\n"), "No results"),
+        (_inspect_zip("Benchmark,Score\nBBQ,0.8\n"), "Invalid columns"),
+        (_inspect_zip(SUMMARY_BRIEF_CSV + "example,BBQ,accuracy\n"), "Invalid row"),
+        (_inspect_zip(b"\xff"), "Cannot read"),
     ],
-    ids=["external-eval", "llm-behavior-eval"],
 )
-def test_eval_zip_without_summary_raises_invalid_api_response(
+def test_invalid_inspect_archive_without_dataframe_backend(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    download_results: Callable[[], Any],
+    archive: bytes,
+    message: str,
 ) -> None:
-    empty_zip = io.BytesIO()
-    with zipfile.ZipFile(empty_zip, "w") as archive:
-        archive.writestr("responses/other.csv", "")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(unzip, "has_polars", False)
+    monkeypatch.setattr(unzip, "has_pandas", False)
     monkeypatch.setattr(
         "hirundo.unzip.requests.get",
-        lambda *args, **kwargs: _FakeStreamingResponse(empty_zip.getvalue()),
+        lambda *args, **kwargs: _FakeStreamingResponse(archive),
     )
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
 
-    with pytest.raises(InvalidApiResponseError, match="summary_brief.csv"):
-        download_results()
+    with pytest.raises(InvalidApiResponseError, match=message):
+        download_external_eval_zip("test-run-id", "https://example.com/results.zip")
 
 
 def test_download_zip_to_cache_removes_partial_download_on_error(

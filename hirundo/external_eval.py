@@ -2,11 +2,10 @@
 
 from collections.abc import AsyncGenerator
 from typing import Annotated, Literal, overload
-from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from hirundo._env import API_HOST, EXTERNAL_EVAL_ALLOWED_DOWNLOAD_ORIGINS
+from hirundo._env import API_HOST
 from hirundo._headers import get_headers
 from hirundo._hirundo_error import HirundoError
 from hirundo._http import raise_for_status_with_reason, requests
@@ -155,30 +154,6 @@ class ExternalEval:
             ) from error
 
     @staticmethod
-    def _validate_run_id(run_id: str) -> None:
-        if not run_id or run_id in {".", ".."} or "/" in run_id or "\\" in run_id:
-            raise HirundoExternalEvalError(
-                "External evaluation run IDs must be non-empty filename segments."
-            )
-
-    @staticmethod
-    def _validate_result_url(result_url: str) -> None:
-        if not EXTERNAL_EVAL_ALLOWED_DOWNLOAD_ORIGINS:
-            return
-        try:
-            parsed_url = urlparse(result_url)
-        except ValueError as error:
-            raise HirundoExternalEvalError(
-                "External evaluation result URL is malformed."
-            ) from error
-        result_origin = f"{parsed_url.scheme}://{parsed_url.netloc}"
-        if result_origin not in EXTERNAL_EVAL_ALLOWED_DOWNLOAD_ORIGINS:
-            raise HirundoExternalEvalError(
-                "External evaluation result URL is not in "
-                "HIRUNDO_EXTERNAL_EVAL_ALLOWED_DOWNLOAD_ORIGINS."
-            )
-
-    @staticmethod
     @overload
     def check_run_by_id(
         run_id: str,
@@ -203,9 +178,9 @@ class ExternalEval:
         max_retries: int = DEFAULT_MAX_RETRIES,
         stop_on_manual_approval: bool = False,
     ) -> ExternalEvalResults | None:
-        """Poll an Inspect evaluation and download its unparsed result archive."""
-        ExternalEval._validate_run_id(run_id)
+        """Poll an Inspect evaluation and load its flat Inspect summary."""
         try:
+            LlmBehaviorEval._validate_run_id(run_id)
             for event in LlmBehaviorEval._check_run_by_id(
                 run_id,
                 max_retries=max_retries,
@@ -228,7 +203,7 @@ class ExternalEval:
                         raise HirundoExternalEvalError(
                             "External evaluation completed without a results URL."
                         )
-                    ExternalEval._validate_result_url(result_url)
+                    LlmBehaviorEval._validate_result_url(result_url)
                     return download_external_eval_zip(run_id, result_url)
                 if state == RunStatus.AWAITING_MANUAL_APPROVAL.value:
                     if stop_on_manual_approval:
@@ -249,8 +224,8 @@ class ExternalEval:
         failures. Consumers handle events as they arrive, including terminal
         states, and can await multiple runs concurrently.
         """
-        ExternalEval._validate_run_id(run_id)
         try:
+            LlmBehaviorEval._validate_run_id(run_id)
             async for event in LlmBehaviorEval.acheck_run_by_id(
                 run_id, max_retries=max_retries
             ):

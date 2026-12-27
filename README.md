@@ -5,7 +5,7 @@
 The Hirundo Python SDK lets you:
 
 - Launch and monitor LLM behavior unlearning runs.
-- Run LLM behavior evaluations for bias, hallucination, and prompt injection.
+- Run server-side Inspect evaluations for bias and hallucination.
 - Run dataset QA for ML datasets (classification, object detection, and more).
 - Fetch QA results as `pandas` or `polars` DataFrames.
 

@@ -5,22 +5,19 @@ import typing
 from collections.abc import AsyncGenerator, Generator
 from enum import Enum, StrEnum
 from typing import Annotated, TypeAlias, TypeVar, overload
+from urllib.parse import urlparse
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
-from hirundo._env import API_HOST
+from hirundo._env import API_HOST, EXTERNAL_EVAL_ALLOWED_DOWNLOAD_ORIGINS
 from hirundo._headers import get_headers
 from hirundo._hirundo_error import HirundoError
 from hirundo._http import raise_for_status_with_reason, requests
 from hirundo._iter_sse_retrying import aiter_sse_retrying, iter_sse_retrying
-from hirundo._llm_sources import (
-    HuggingFaceTransformersModelOutput,
-    LlmSourcesOutput,
-    LocalTransformersModel,
-)
+from hirundo._llm_sources import LlmSourcesOutput
 from hirundo._run_checking import (
     DEFAULT_MAX_RETRIES,
     STATUS_TO_PROGRESS_MAP,
@@ -35,7 +32,7 @@ from hirundo._timeouts import MODIFY_TIMEOUT, READ_TIMEOUT, SSE_TIMEOUT
 from hirundo.llm_behavior_eval_results import LlmBehaviorEvalResults
 from hirundo.llm_bias_type import BBQBiasType, UnqoverBiasType
 from hirundo.logger import get_logger
-from hirundo.unzip import download_and_extract_llm_behavior_eval_zip
+from hirundo.unzip import download_external_eval_zip
 
 logger = get_logger(__name__)
 
@@ -68,12 +65,6 @@ class PresetType(StrEnum):
     UNQOVER_BIAS = "UNQOVER_BIAS"
     HALU_EVAL = "HALU_EVAL"
     MED_HALLU = "MED_HALLU"
-    INJECTION_EVAL = "INJECTION_EVAL"
-    XSTEST = "XSTEST"
-    OR_BENCH = "OR_BENCH"
-
-
-REFUSAL_PRESET_TYPES = {PresetType.XSTEST, PresetType.OR_BENCH}
 
 
 class EvalFramework(StrEnum):
@@ -84,26 +75,44 @@ class EvalFramework(StrEnum):
 
 
 class JudgeModel(BaseModel):
+    """Judge selection for a server-run evaluation."""
+
+    model_config = ConfigDict(extra="forbid")
+
     path_or_repo_id: str
     token: str | None = None
+
+
+class OutputJudgeModel(BaseModel):
+    """Stored judge metadata, including settings from historical runs."""
+
+    path_or_repo_id: str
     batch_size: int | None = None
     output_tokens: int | None = None
     use_4bit: bool | None = None
 
 
 class EvalRunInfo(BaseModel):
+    """Launch a supported behavior preset on the server's Inspect worker."""
+
+    model_config = ConfigDict(extra="forbid")
+
     organization_id: int | None = None
     name: str | None = None
     model_id: int | None = None
     source_run_id: str | None = None
-    preset_type: PresetType | None = None
+    preset_type: PresetType
     bias_type: BBQBiasType | UnqoverBiasType | None = None
     judge_model: JudgeModel | None = None
 
     @model_validator(mode="after")
     def _validate_bias_type(self) -> "EvalRunInfo":
-        if self.preset_type in REFUSAL_PRESET_TYPES and self.bias_type is not None:
-            raise ValueError("`bias_type` is not supported for refusal presets")
+        if self.preset_type in {PresetType.BBQ_BIAS, PresetType.BBQ_UNBIAS}:
+            self.bias_type = BBQBiasType(self.bias_type or BBQBiasType.ALL)
+        elif self.preset_type is PresetType.UNQOVER_BIAS:
+            self.bias_type = UnqoverBiasType(self.bias_type or UnqoverBiasType.ALL)
+        elif self.bias_type is not None:
+            raise ValueError("bias_type is only supported for BBQ and UNQOVER")
         return self
 
 
@@ -187,7 +196,7 @@ class EvalRunRecord(BaseModel):
             "runs, or for runs created before this setting was recorded."
         ),
     )
-    judge_model: JudgeModel | None = None
+    judge_model: OutputJudgeModel | None = None
     run_id: str
     mlflow_run_id: str | None
     status: str
@@ -223,7 +232,7 @@ class LlmBehaviorEval:
             else None
         )
         judge_model = (
-            JudgeModel.model_validate(judge_model_payload)
+            OutputJudgeModel.model_validate(judge_model_payload)
             if isinstance(judge_model_payload, dict)
             else None
         )
@@ -282,34 +291,23 @@ class LlmBehaviorEval:
         Returns:
             The ID of the created evaluation run.
         """
-        if isinstance(model_or_run, str):
-            model_or_run_value = ModelOrRun(model_or_run)
-        else:
-            model_or_run_value = model_or_run
-
-        if model_or_run_value is ModelOrRun.MODEL and run_info.model_id is None:
-            raise ValueError(
-                "`model_id` is required when launching an evaluation for a model"
-            )
-        if model_or_run_value is ModelOrRun.RUN and run_info.source_run_id is None:
-            raise ValueError(
-                "`source_run_id` is required when launching an evaluation for a run"
-            )
+        model_or_run_value = ModelOrRun(model_or_run)
+        if model_or_run_value is ModelOrRun.MODEL:
+            if run_info.model_id is None or run_info.source_run_id is not None:
+                raise ValueError("Model launches require only `model_id` as the source")
+        elif not run_info.source_run_id or run_info.model_id is not None:
+            raise ValueError("Run launches require only `source_run_id` as the source")
 
         response = requests.post(
             f"{API_HOST}/llm-behavior-eval/run/{model_or_run_value.value}",
-            json=run_info.model_dump(mode="json"),
+            json=run_info.model_dump(mode="json", exclude_none=True),
             headers=get_headers(),
             timeout=MODIFY_TIMEOUT,
         )
         raise_for_status_with_reason(response)
         response_payload = response.json()
-        run_identifier = (
-            response_payload.get("run_id")
-            or response_payload.get("hir_run_id")
-            or response_payload.get("id")
-        )
-        if not run_identifier:
+        run_identifier = response_payload.get("run_id")
+        if not isinstance(run_identifier, str) or not run_identifier:
             raise HirundoLlmBehaviorEvalError(
                 "Unable to determine the run ID from the response payload."
             )
@@ -423,25 +421,28 @@ class LlmBehaviorEval:
         ]
 
     @staticmethod
-    def _resolve_model_name(run_info: EvalRunRecord) -> str | None:
-        model_source = None
-        if run_info.model:
-            model_source = run_info.model.model_source
-        elif run_info.source_run and run_info.source_run.model:
-            model_source = run_info.source_run.model.model_source
-
-        if isinstance(model_source, HuggingFaceTransformersModelOutput):
-            return model_source.model_name
-        if isinstance(model_source, LocalTransformersModel):
-            return model_source.local_path
-        return None
+    def _validate_run_id(run_id: str) -> None:
+        if not run_id or run_id in {".", ".."} or "/" in run_id or "\\" in run_id:
+            raise HirundoLlmBehaviorEvalError(
+                "Evaluation run IDs must be non-empty filename segments."
+            )
 
     @staticmethod
-    def _resolve_response_model_folder(run_info: EvalRunRecord) -> str | None:
-        """Return the response directory used by the evaluation result archive."""
-        if run_info.source_run_id:
-            return "merged_model"
-        return None
+    def _validate_result_url(result_url: str) -> None:
+        if not EXTERNAL_EVAL_ALLOWED_DOWNLOAD_ORIGINS:
+            return
+        try:
+            parsed_url = urlparse(result_url)
+        except ValueError as error:
+            raise HirundoLlmBehaviorEvalError(
+                "Evaluation result URL is malformed."
+            ) from error
+        result_origin = f"{parsed_url.scheme}://{parsed_url.netloc}"
+        if result_origin not in EXTERNAL_EVAL_ALLOWED_DOWNLOAD_ORIGINS:
+            raise HirundoLlmBehaviorEvalError(
+                "Evaluation result URL is not in "
+                "HIRUNDO_EXTERNAL_EVAL_ALLOWED_DOWNLOAD_ORIGINS."
+            )
 
     @staticmethod
     def _check_run_by_id(
@@ -522,6 +523,7 @@ class LlmBehaviorEval:
         Raises:
             HirundoLlmBehaviorEvalError: If the maximum number of retries is reached or if the run fails
         """
+        LlmBehaviorEval._validate_run_id(run_id)
         logger.debug("Checking run with ID: %s", run_id)
         with logging_redirect_tqdm():
             progress_bar = tqdm(total=100.0)
@@ -558,17 +560,8 @@ class LlmBehaviorEval:
                             raise HirundoLlmBehaviorEvalError(
                                 "LLM behavior eval run completed without a results URL."
                             )
-                        run_info = LlmBehaviorEval.get_run_info_by_id(run_id)
-                        model_name = LlmBehaviorEval._resolve_model_name(run_info)
-                        response_model_folder = (
-                            LlmBehaviorEval._resolve_response_model_folder(run_info)
-                        )
-                        return download_and_extract_llm_behavior_eval_zip(
-                            run_id,
-                            zip_temporary_url,
-                            model_name,
-                            response_model_folder,
-                        )
+                        LlmBehaviorEval._validate_result_url(zip_temporary_url)
+                        return download_external_eval_zip(run_id, zip_temporary_url)
                     elif (
                         state == RunStatus.AWAITING_MANUAL_APPROVAL.value
                         and stop_on_manual_approval

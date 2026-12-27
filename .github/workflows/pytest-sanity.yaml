@@ -128,6 +128,10 @@ jobs:
           tests/test_cli_*.py
           tests/test_credentials.py
           tests/test_env.py
+          tests/test_external_eval.py
+          tests/test_llm_behavior_eval.py
+          tests/test_llm_behavior_eval_presets.py
+          tests/test_unzip.py
 
   # Installs the lowest dependency versions pyproject.toml allows, so a floor that
   # is too low to import the CLI fails here.

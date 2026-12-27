@@ -71,7 +71,7 @@ def test_eval_run_forwards_bias_type(
         ("BBQ_UNBIAS", BBQBiasType.ALL),
         ("UNQOVER_BIAS", UnqoverBiasType.ALL),
         ("HALU_EVAL", None),
-        ("XSTEST", None),
+        ("MED_HALLU", None),
     ],
 )
 def test_eval_run_defaults_bias_type_to_all_for_bias_presets(
@@ -123,6 +123,19 @@ def test_eval_run_help_lists_presets_and_bias_types() -> None:
         assert preset.value in help_text
     for bias_type in (*BBQBiasType, *UnqoverBiasType):
         assert bias_type.value in help_text
+
+
+@pytest.mark.parametrize("preset", ["XSTEST", "INJECTION_EVAL", "OR_BENCH", "CCPC_500"])
+def test_retired_preset_never_launches(
+    monkeypatch: pytest.MonkeyPatch, preset: str
+) -> None:
+    launches = _capture_launches(monkeypatch)
+    result = CliRunner().invoke(
+        app, ["eval", "run", "--model-id", "42", "--preset", preset, "--no-wait"]
+    )
+    assert result.exit_code == 1
+    assert "Invalid preset" in result.output
+    assert not launches
 
 
 def _eval_run_record(run_id: str, name: str, framework: EvalFramework) -> EvalRunRecord:
