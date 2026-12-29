@@ -1,7 +1,9 @@
+import csv
 import typing
 import zipfile
 from collections.abc import Mapping
 from hashlib import sha256
+from io import TextIOWrapper
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import NamedTemporaryFile
@@ -28,10 +30,7 @@ from hirundo.dataset_qa_results import (
     DataFrameType,
     DatasetQAResults,
 )
-from hirundo.llm_behavior_eval_results import (
-    ExternalEvalResults,
-    LlmBehaviorEvalResults,
-)
+from hirundo.llm_behavior_eval_results import ExternalEvalResults
 from hirundo.logger import get_logger
 
 ZIP_FILE_CHUNK_SIZE = 50 * 1024 * 1024  # 50 MB
@@ -190,10 +189,6 @@ def _download_zip_to_cache(
             raise_for_status_with_reason(response)
             _stream_download_to_file(response, temporary_file_path)
         temporary_file_path.replace(zip_file_path)
-        if cache_key:
-            for stale_zip_path in cache_dir.glob(f"{run_id}-*.zip"):
-                if stale_zip_path != zip_file_path:
-                    stale_zip_path.unlink(missing_ok=True)
     except Exception:
         temporary_file_path.unlink(missing_ok=True)
         raise
@@ -255,88 +250,64 @@ def download_and_extract_zip(
     )
 
 
-def download_and_extract_llm_behavior_eval_zip(
-    run_id: str,
-    zip_url: str,
-    model_name: str | None = None,
-    response_model_folder: str | None = None,
-) -> LlmBehaviorEvalResults[DataFrameType]:
-    """
-    Download and extract the LLM behavior evaluation results zip file.
+_INSPECT_BRIEF = "responses/summary_brief.csv"
 
-    Args:
-        run_id: The ID of the LLM behavior eval run.
-        zip_url: The URL of the zip file to download.
-        model_name (optional): The full model name to resolve the folder within the zip.
-        response_model_folder (optional): The response directory name in the zip.
 
-    Returns:
-        The LLM behavior eval results object.
-    """
-    zip_file_path = _download_zip_to_cache(
-        run_id,
-        zip_url,
-        "llm-behavior-eval",
-        cache_key=sha256(zip_url.encode()).hexdigest()[:16],
-    )
-    logger.info(
-        "Successfully downloaded the LLM behavior eval result zip file for run ID %s to %s",
-        run_id,
-        zip_file_path,
-    )
+def _validate_inspect_brief(archive: zipfile.ZipFile) -> None:
+    """Check the flat server summary even without a DataFrame backend."""
+    names = archive.namelist()
+    if _INSPECT_BRIEF not in names:
+        if any(
+            name.endswith(("/summary_brief.csv", "/summary_full.csv")) for name in names
+        ):
+            raise InvalidApiResponseError(
+                "Unsupported legacy evaluation archive. "
+                "Use the original ZIP directly or launch a new Inspect evaluation."
+            )
+        raise InvalidApiResponseError(f"Missing {_INSPECT_BRIEF} in evaluation ZIP")
+    if names.count(_INSPECT_BRIEF) != 1:
+        raise InvalidApiResponseError(f"Duplicate {_INSPECT_BRIEF} in evaluation ZIP")
 
-    summary_brief_df = None
-    summary_full_df = None
-    model_folder = response_model_folder
-    if model_folder is None and model_name:
-        normalized_model_name = model_name.rstrip("/\\").replace("\\", "/")
-        model_folder = normalized_model_name.rsplit("/", maxsplit=1)[-1] or None
-    if model_folder:
-        summary_brief_name = f"responses/{model_folder}/summary_brief.csv"
-        summary_full_name = f"responses/{model_folder}/summary_full.csv"
-
-        with zipfile.ZipFile(zip_file_path, "r") as zip_file:
-            filenames = zip_file.namelist()
-        for required_name in (summary_brief_name, summary_full_name):
-            if required_name not in filenames:
-                raise InvalidApiResponseError(
-                    f"Missing {required_name} in LLM behavior eval zip for run {run_id}"
-                )
-        summary_brief_df = load_from_zip(zip_file_path, summary_brief_name)
-        summary_full_df = load_from_zip(zip_file_path, summary_full_name)
-
-    return LlmBehaviorEvalResults[DataFrameType](
-        cached_zip_path=zip_file_path,
-        model_name=model_name,
-        summary_brief=summary_brief_df,
-        summary_full=summary_full_df,
-    )
+    required = {"Benchmark", "Metric", "Score", "Runtime (sec)"}
+    with archive.open(_INSPECT_BRIEF) as member:
+        with TextIOWrapper(member, encoding="utf-8", newline="") as summary:
+            reader = csv.DictReader(summary, strict=True)
+            columns = reader.fieldnames or []
+            if not required.issubset(columns) or len(columns) != len(set(columns)):
+                raise InvalidApiResponseError(f"Invalid columns in {_INSPECT_BRIEF}")
+            has_rows = False
+            for row in reader:
+                if None in row or any(not (row[key] or "").strip() for key in required):
+                    raise InvalidApiResponseError(f"Invalid row in {_INSPECT_BRIEF}")
+                has_rows = True
+            if not has_rows:
+                raise InvalidApiResponseError(f"No results in {_INSPECT_BRIEF}")
 
 
 def download_external_eval_zip(
     run_id: str,
     zip_url: str,
 ) -> ExternalEvalResults[DataFrameType]:
-    """Download an Inspect result archive and load its summary metrics."""
+    """Keep the native Inspect ZIP intact and load its brief summary."""
     zip_file_path = _download_zip_to_cache(
         run_id,
         zip_url,
         "llm-behavior-eval",
         cache_key=sha256(zip_url.encode()).hexdigest()[:16],
     )
-    logger.info(
-        "Successfully downloaded the external evaluation result zip for run ID %s to %s",
-        run_id,
-        zip_file_path,
-    )
-    summary_brief_name = "responses/summary_brief.csv"
-    with zipfile.ZipFile(zip_file_path, "r") as zip_file:
-        if summary_brief_name not in zip_file.namelist():
-            raise InvalidApiResponseError(
-                f"Missing {summary_brief_name} in external evaluation zip for run {run_id}"
-            )
+    try:
+        with zipfile.ZipFile(zip_file_path) as archive:
+            _validate_inspect_brief(archive)
+            with archive.open(_INSPECT_BRIEF) as member:
+                summary = load_df(member)
+    except InvalidApiResponseError:
+        raise
+    except Exception as error:
+        raise InvalidApiResponseError(
+            f"Cannot read Inspect ZIP or {_INSPECT_BRIEF} for run {run_id}"
+        ) from error
 
     return ExternalEvalResults[DataFrameType](
         cached_zip_path=zip_file_path,
-        summary_brief=load_from_zip(zip_file_path, summary_brief_name),
+        summary_brief=summary,
     )

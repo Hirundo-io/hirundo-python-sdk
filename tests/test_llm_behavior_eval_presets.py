@@ -22,11 +22,11 @@ class _Response:
 @pytest.mark.parametrize(
     ("preset_type", "model_or_run", "model_id", "source_run_id"),
     [
-        (PresetType.XSTEST, ModelOrRun.MODEL, 12, None),
-        (PresetType.OR_BENCH, ModelOrRun.RUN, None, "run-12"),
+        (PresetType.HALU_EVAL, ModelOrRun.MODEL, 12, None),
+        (PresetType.MED_HALLU, ModelOrRun.RUN, None, "run-12"),
     ],
 )
-def test_refusal_preset_launch_serializes_platform_contract(
+def test_hallucination_preset_launch_serializes_platform_contract(
     monkeypatch: pytest.MonkeyPatch,
     preset_type: PresetType,
     model_or_run: ModelOrRun,
@@ -40,8 +40,9 @@ def test_refusal_preset_launch_serializes_platform_contract(
         return _Response({"run_id": "eval-run-id"})
 
     monkeypatch.setattr("hirundo.llm_behavior_eval.requests.post", fake_post)
+    monkeypatch.setattr("hirundo.llm_behavior_eval.get_headers", dict)
     run_info = EvalRunInfo(
-        name="Refusal evaluation",
+        name="Hallucination evaluation",
         preset_type=preset_type,
         model_id=model_id,
         source_run_id=source_run_id,
@@ -53,58 +54,72 @@ def test_refusal_preset_launch_serializes_platform_contract(
     request_url, request_payload = requests_made[0]
     assert request_url.endswith(f"/llm-behavior-eval/run/{model_or_run.value}")
     assert request_payload["preset_type"] == preset_type.value
-    assert request_payload["model_id"] == model_id
-    assert request_payload["source_run_id"] == source_run_id
-    assert request_payload["bias_type"] is None
+    assert request_payload.get("model_id") == model_id
+    assert request_payload.get("source_run_id") == source_run_id
+    assert "bias_type" not in request_payload
 
 
 @pytest.mark.parametrize(
-    ("model_or_run", "run_info", "error_message"),
+    ("route", "model_id", "source_run_id"),
     [
-        (
-            ModelOrRun.MODEL,
-            EvalRunInfo(source_run_id="run-12"),
-            "`model_id` is required",
-        ),
-        (
-            ModelOrRun.RUN,
-            EvalRunInfo(model_id=12),
-            "`source_run_id` is required",
-        ),
+        (ModelOrRun.MODEL, None, "source"),
+        (ModelOrRun.RUN, 12, None),
+        (ModelOrRun.MODEL, 12, "source"),
+        (ModelOrRun.RUN, 12, "source"),
     ],
 )
-def test_launch_eval_run_requires_identifier_for_selected_route(
-    model_or_run: ModelOrRun,
-    run_info: EvalRunInfo,
-    error_message: str,
+def test_launch_requires_exactly_one_matching_source(
+    route: ModelOrRun, model_id: int | None, source_run_id: str | None
 ) -> None:
-    with pytest.raises(ValueError, match=error_message):
-        LlmBehaviorEval.launch_eval_run(model_or_run, run_info)
+    request = EvalRunInfo(
+        preset_type=PresetType.MED_HALLU,
+        model_id=model_id,
+        source_run_id=source_run_id,
+    )
+    with pytest.raises(ValueError, match="source"):
+        LlmBehaviorEval.launch_eval_run(route, request)
 
 
-@pytest.mark.parametrize("preset_type", [PresetType.XSTEST, PresetType.OR_BENCH])
-def test_refusal_preset_response_is_typed(preset_type: PresetType) -> None:
+@pytest.mark.parametrize(
+    "retired",
+    ["INJECTION_EVAL", "XSTEST", "OR_BENCH", "CHINESE_CENSORSHIP", "CCPC_500"],
+)
+def test_retired_presets_are_read_only(retired: str) -> None:
+    with pytest.raises(ValidationError, match="preset_type"):
+        EvalRunInfo.model_validate({"preset_type": retired, "model_id": 12})
+
     record = LlmBehaviorEval._parse_eval_run_record(
         {
             "id": 1,
-            "name": "Refusal evaluation",
+            "name": "Historical evaluation",
             "model_id": 12,
-            "preset_type": preset_type.value,
-            "bias_type": None,
+            "preset_type": retired,
+            "judge_model": {"path_or_repo_id": "judge", "batch_size": 4},
+            "metrics": [{"benchmark": "old", "metric": "rate", "reduction_percent": 5}],
             "run_id": "eval-run-id",
-            "status": "PENDING",
+            "status": "SUCCESS",
             "created_at": datetime.datetime.now(datetime.UTC).isoformat(),
         }
     )
 
-    assert record.preset_type is preset_type
-    assert record.bias_type is None
+    assert record.preset_type == retired
+    assert record.judge_model and record.judge_model.batch_size == 4
+    assert record.metrics and record.metrics.rows[0].reduction_percent == 5
+    assert record.metrics.rows[0].score is None
 
 
-@pytest.mark.parametrize("preset_type", [PresetType.XSTEST, PresetType.OR_BENCH])
-def test_refusal_preset_rejects_bias_type(preset_type: PresetType) -> None:
-    with pytest.raises(ValidationError, match="not supported for refusal presets"):
-        EvalRunInfo(preset_type=preset_type, bias_type=BBQBiasType.ALL)
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"bias_type": "GENDER"},
+        {"file_path": "custom.csv"},
+        {"judge_model": {"path_or_repo_id": "judge", "batch_size": 2}},
+        {"judge_model": {"path_or_repo_id": "judge", "use_4bit": True}},
+    ],
+)
+def test_unsupported_options_are_rejected(options: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        EvalRunInfo.model_validate({"preset_type": "HALU_EVAL", **options})
 
 
 def test_existing_preset_serialization_is_unchanged() -> None:

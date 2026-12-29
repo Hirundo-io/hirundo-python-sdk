@@ -71,7 +71,7 @@ def test_eval_run_forwards_bias_type(
         ("BBQ_UNBIAS", BBQBiasType.ALL),
         ("UNQOVER_BIAS", UnqoverBiasType.ALL),
         ("HALU_EVAL", None),
-        ("XSTEST", None),
+        ("MED_HALLU", None),
     ],
 )
 def test_eval_run_defaults_bias_type_to_all_for_bias_presets(
@@ -123,6 +123,19 @@ def test_eval_run_help_lists_presets_and_bias_types() -> None:
         assert preset.value in help_text
     for bias_type in (*BBQBiasType, *UnqoverBiasType):
         assert bias_type.value in help_text
+
+
+@pytest.mark.parametrize("preset", ["XSTEST", "INJECTION_EVAL", "OR_BENCH", "CCPC_500"])
+def test_retired_preset_never_launches(
+    monkeypatch: pytest.MonkeyPatch, preset: str
+) -> None:
+    launches = _capture_launches(monkeypatch)
+    result = CliRunner().invoke(
+        app, ["eval", "run", "--model-id", "42", "--preset", preset, "--no-wait"]
+    )
+    assert result.exit_code == 1
+    assert "Invalid preset" in result.output
+    assert not launches
 
 
 def _eval_run_record(run_id: str, name: str, framework: EvalFramework) -> EvalRunRecord:
@@ -179,15 +192,17 @@ def test_eval_list_prints_each_run(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("framework", "expected_checker"),
+    ("framework", "result_format", "expected_checker"),
     [
-        (EvalFramework.LLM_BEHAVIOR_EVAL, "llm-behavior-eval"),
-        (EvalFramework.INSPECT_EVALS, "external-eval"),
+        (EvalFramework.LLM_BEHAVIOR_EVAL, None, "llm-behavior-eval"),
+        (EvalFramework.LLM_BEHAVIOR_EVAL, "inspect", "llm-behavior-eval"),
+        (EvalFramework.INSPECT_EVALS, "inspect", "external-eval"),
     ],
 )
 def test_eval_check_uses_checker_for_run_framework(
     monkeypatch: pytest.MonkeyPatch,
     framework: EvalFramework,
+    result_format: str | None,
     expected_checker: str,
 ) -> None:
     checked_runs: list[tuple[str, str]] = []
@@ -201,7 +216,9 @@ def test_eval_check_uses_checker_for_run_framework(
     monkeypatch.setattr(
         LlmBehaviorEval,
         "get_run_info_by_id",
-        lambda run_id: _eval_run_record(run_id, "run", framework),
+        lambda run_id: _eval_run_record(run_id, "run", framework).model_copy(
+            update={"result_format": result_format}
+        ),
     )
     monkeypatch.setattr(LlmBehaviorEval, "check_run_by_id", check_llm_behavior_eval)
     monkeypatch.setattr(ExternalEval, "check_run_by_id", check_external_eval)
@@ -210,6 +227,29 @@ def test_eval_check_uses_checker_for_run_framework(
 
     assert result.exit_code == 0, result.output
     assert checked_runs == [(expected_checker, "eval-run-1")]
+
+
+@pytest.mark.parametrize("result_format", ["legacy", "future"])
+def test_eval_check_rejects_unsupported_archive_before_download(
+    monkeypatch: pytest.MonkeyPatch, result_format: str
+) -> None:
+    payload = _eval_list_payload("eval-run-1", "BBQ_BIAS", "ALL", "llm-behavior-eval")
+    record = LlmBehaviorEval._parse_eval_run_record(
+        {**payload, "result_format": result_format}
+    )
+    assert record.result_format == result_format
+    monkeypatch.setattr(LlmBehaviorEval, "get_run_info_by_id", lambda run_id: record)
+    monkeypatch.setattr(
+        LlmBehaviorEval,
+        "check_run_by_id",
+        lambda run_id: pytest.fail("unexpected poll"),
+    )
+
+    result = CliRunner().invoke(app, ["eval", "check", "eval-run-1"])
+
+    assert result.exit_code != 0
+    assert "Unsupported" in result.output
+    assert result_format in result.output
 
 
 @pytest.mark.parametrize(

@@ -344,7 +344,9 @@ class TestJsonOutput:
             raise httpx.ConnectError("secret detail", request=request)
 
         def behavior_eval_run_info(run_id: str) -> Any:
-            return MagicMock(framework=EvalFramework.LLM_BEHAVIOR_EVAL)
+            return MagicMock(
+                framework=EvalFramework.LLM_BEHAVIOR_EVAL, result_format="inspect"
+            )
 
         monkeypatch.setattr("hirundo._env.API_KEY", "test-key")
         monkeypatch.setattr(httpx.HTTPTransport, "handle_request", refuse_connection)

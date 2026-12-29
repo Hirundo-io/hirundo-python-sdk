@@ -7,33 +7,16 @@ T = typing.TypeVar("T")
 
 
 class LlmBehaviorEvalResults(BaseModel, typing.Generic[T]):
-    model_config = {"arbitrary_types_allowed": True}
-
-    cached_zip_path: Path
-    """
-    The path to the cached zip file of the results
-    """
-    model_name: str | None = None
-    """
-    The model name used to locate results in the zip file
-    """
-    summary_brief: T
-    """
-    A polars/pandas DataFrame containing the summary_brief CSV
-    """
-    summary_full: T
-    """
-    A polars/pandas DataFrame containing the summary_full CSV
-    """
-
-
-class ExternalEvalResults(BaseModel, typing.Generic[T]):
-    """Downloaded external-evaluation archive and its summary metrics."""
+    """Downloaded Inspect archive with its brief summary."""
 
     model_config = {"arbitrary_types_allowed": True}
 
     cached_zip_path: Path
-    """The path to the cached zip file of the results."""
+    """Original ZIP containing the native Inspect logs and summary."""
 
     summary_brief: T
-    """A polars or pandas DataFrame containing an external-evaluation result summary."""
+    """Inspect-brief DataFrame, or None without pandas or polars."""
+
+
+class ExternalEvalResults(LlmBehaviorEvalResults[T]):
+    """Inspect results for a server catalogue task."""
