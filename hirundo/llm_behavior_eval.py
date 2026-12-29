@@ -167,6 +167,13 @@ class EvalRunRecord(BaseModel):
     source_run_id: str | None
     source_run: OutputUnlearningLlmRun | None
     framework: ServerEnum[EvalFramework] = EvalFramework.LLM_BEHAVIOR_EVAL
+    result_format: str | None = Field(
+        default=None,
+        description=(
+            "Archive format reported by the server (inspect or legacy). "
+            "Older servers may omit this field."
+        ),
+    )
     preset_type: ServerEnum[PresetType] | None = None
     bias_type: ServerEnum[BBQBiasType | UnqoverBiasType] | None = None
     task_ids: list[str] | None = None
@@ -257,6 +264,7 @@ class LlmBehaviorEval:
             source_run=source_run,
             framework=response_payload.get("framework")
             or EvalFramework.LLM_BEHAVIOR_EVAL,
+            result_format=response_payload.get("result_format"),
             preset_type=response_payload.get("preset_type"),
             bias_type=response_payload.get("bias_type"),
             task_ids=response_payload.get("task_ids"),

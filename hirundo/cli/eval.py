@@ -174,6 +174,10 @@ def eval_check(
     run_info = LlmBehaviorEval.get_run_info_by_id(validated_run_id)
     if not isinstance(run_info.framework, EvalFramework):
         fail(f"Unsupported evaluation framework: {run_info.framework}")
+    if run_info.result_format == "legacy":
+        fail("Unsupported legacy evaluation archive. Open the original ZIP directly.")
+    if run_info.result_format not in (None, "inspect"):
+        fail(f"Unsupported evaluation result format: {run_info.result_format}")
     check_fn = (
         ExternalEval.check_run_by_id
         if run_info.framework is EvalFramework.INSPECT_EVALS

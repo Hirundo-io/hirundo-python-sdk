@@ -84,8 +84,10 @@ native Inspect logs in ``responses/logs/``. With pandas or polars installed,
 Use the reported metric, score and runtime for each benchmark. Inspect scores
 start a new baseline and cannot be compared directly with historical reductions.
 
-Historical runs retain their preset names and metrics in list and detail
-responses. Open older model-folder archives directly. The SDK no longer
+The run record's ``result_format`` identifies the archive as ``inspect`` or
+``legacy``. Older servers may omit it, in which case the SDK checks the ZIP
+layout. Historical runs retain their preset names and metrics in list and
+detail responses. Open older model-folder archives directly. The SDK no longer
 parses those summaries or provides a full CSV. The injection, XSTest,
 OR-Bench and CCPC-500 presets cannot be launched. Check the external catalogue
 for separately available tasks. OR-Bench Hard-1K is only a subset, and
